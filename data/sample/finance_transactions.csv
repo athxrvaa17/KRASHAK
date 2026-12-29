@@ -1,0 +1,5 @@
+date,description,category,type,amount_inr
+2025-01-10,Wheat sale (sample),Crop sales,Income,24000
+2025-01-12,Seed purchase (sample),Inputs,Expense,4200
+2025-01-18,Field labor (sample),Labor,Expense,3500
+2025-02-02,Vegetable sale (sample),Crop sales,Income,12500

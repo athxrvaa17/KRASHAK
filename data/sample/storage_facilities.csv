@@ -1,0 +1,5 @@
+facility,district,crops,capacity_quintals,rate_inr_per_quintal_month,listing_status
+Demo Grain Store A,Jaipur,"Wheat,Chickpea",1200,85,Illustrative listing
+Demo Cold Room B,Jaipur,"Tomato",300,180,Illustrative listing
+Demo Cooperative Store C,Kota,"Wheat,Pearl millet",900,70,Illustrative listing
+Demo Rural Warehouse D,Nagaur,"Wheat,Chickpea,Pearl millet",1500,65,Illustrative listing
