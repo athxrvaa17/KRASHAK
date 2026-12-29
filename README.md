@@ -12,6 +12,9 @@ This app is an offline prototype. **Every price, yield, cost, storage facility, 
 - Gross-margin simulator with visible assumptions and editable price/yield scenario.
 - Farm area entry in hectares, acres, Bigha or Biswa; Bigha/Biswa require a verified district- and village-specific conversion and source.
 - Standard crop yield assumptions in metric tonnes per hectare, with kilogram, quintal and metric-tonne display options and ₹/quintal pricing.
+- Fertilizer-rate conversions among kg/acre, kg/hectare and gram/acre; water-volume conversion between litres and cubic metres; irrigation-volume estimates from area and depth; and metre/kilometre conversion.
+- Consistent INR display with Indian digit grouping (for example, ₹1,00,000), DD/MM/YYYY date display, and a small Hindi agricultural terminology glossary.
+- A session-only Madhya Pradesh district/crop/mandi configuration template. It starts empty: district, crop suitability and mandi records are not verified or supplied as official data.
 - Sample mandi-price history and a deliberately simple recent-mean baseline (not an AI prediction).
 - Sell-now vs. store comparison with kilogram, quintal or metric-tonne quantity entry, ₹/quintal prices, storage costs and estimated loss.
 - Searchable illustrative warehouse directory; no availability verification or booking.
@@ -72,6 +75,8 @@ Then open `http://localhost:8501`.
 Files under `data/sample/` were authored solely to make the demonstration interactive; they are not sourced from a market, government agency, provider or farmer record. Dates and prices are synthetic. The crop catalog contains rough sample assumptions and no location-specific calibration. The forecast repeats an average and has no predictive validation. Replace these files only with appropriately licensed, verified, current sources and expose provenance/update time before any real-world use.
 
 Crop catalog yields use metric tonnes per hectare; crop farmgate prices and mandi observations use Indian rupees per quintal. Weight conversion uses 100 kilograms per quintal and 1,000 kilograms per metric tonne. Hectares and acres use a fixed standard conversion. Bigha and Biswa sizes are not assumed: users must provide and confirm a source-backed hectares-per-unit factor for the entered district and village before those values are converted.
+
+Fertilizer-rate conversions use kg/hectare as the calculation basis, with the standard acre/hectare relationship. Irrigation volume uses 1 mm over 1 hectare = 10 cubic metres; this computes volume only and is not an agronomic recommendation. Numeric values remain numeric in calculation and source data; Indian grouping and DD/MM/YYYY are display formats. The district configuration form is session-only and unverified, and the Hindi glossary does not translate the full interface.
 
 ## Project layout
 

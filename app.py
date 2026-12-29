@@ -11,14 +11,29 @@ from krishimitra.modules.crop_health import get_guidance
 from krishimitra.modules.finance import summarize_finances
 from krishimitra.modules.mandi import build_demo_forecast, latest_price
 from krishimitra.modules.machinery import filter_machinery
+from krishimitra.modules.regional import (
+    HINDI_AGRICULTURAL_TERMS,
+    empty_mp_district_configuration,
+    format_indian_date,
+    format_indian_number,
+    format_inr,
+    set_mp_district_configuration,
+)
 from krishimitra.modules.sell_or_store import compare_sell_or_store
 from krishimitra.modules.storage import search_storage
 from krishimitra.modules.units import (
     AREA_UNITS,
+    DISTANCE_UNITS,
+    FERTILIZER_UNITS,
     WEIGHT_UNITS,
+    WATER_UNITS,
     LocalAreaConversion,
     area_to_hectares,
+    convert_distance,
+    convert_fertilizer_rate,
+    convert_water_volume,
     convert_weight,
+    irrigation_requirement,
 )
 
 
@@ -40,6 +55,7 @@ def _init_state() -> None:
         "farm_water": 450,
         "farm_district": "Jaipur",
         "finance_rows": None,
+        "mp_district_config": empty_mp_district_configuration(),
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -49,7 +65,18 @@ def _init_state() -> None:
 
 
 def money(value: float) -> str:
-    return f"₹{value:,.0f}"
+    return format_inr(value)
+
+
+def display_indian_dataframe(frame: pd.DataFrame) -> pd.DataFrame:
+    """Format INR columns for display while leaving source values untouched."""
+    displayed = frame.copy()
+    for column in displayed.columns:
+        if "inr" in column.lower():
+            displayed[column] = displayed[column].map(
+                lambda value: format_inr(value) if pd.notna(value) else ""
+            )
+    return displayed
 
 
 def _update_local_area_confirmation(
@@ -236,10 +263,21 @@ def render_mandi_tab(mandi: pd.DataFrame) -> None:
         money(latest),
         help="₹/quintal is the primary mandi price unit. Historical example only; not a live quote.",
     )
-    st.line_chart(filtered.set_index("date")["modal_price_inr_per_quintal"], y_label="₹ / quintal")
+    st.line_chart(
+        filtered.set_index("date")["modal_price_inr_per_quintal"],
+        y_label="₹ / quintal",
+        alt=f"Synthetic {crop} mandi prices in rupees per quintal",
+    )
     forecast = build_demo_forecast(filtered.to_dict("records"), days=7)
     with st.expander("See the illustrative 7-day baseline"):
-        st.dataframe(pd.DataFrame(forecast), width="stretch", hide_index=True)
+        forecast_table = pd.DataFrame(forecast)
+        forecast_table["date"] = forecast_table["date"].map(format_indian_date)
+        st.dataframe(
+            display_indian_dataframe(forecast_table),
+            width="stretch",
+            hide_index=True,
+            alt="Illustrative mandi baseline prices by date",
+        )
         st.caption("Baseline repeats the recent 7-observation mean. It is not a trained forecast and has no accuracy claim.")
     st.caption("All observations are fabricated for demonstration. Check your local mandi for current prices.")
 
@@ -289,7 +327,12 @@ def render_storage_tab(warehouses: pd.DataFrame) -> None:
     max_rate = st.slider("Maximum listed rate (₹/quintal/month)", 0, 500, 200, 10)
     results = search_storage(warehouses.to_dict("records"), district=district, crop=crop, max_rate=max_rate)
     if results:
-        st.dataframe(pd.DataFrame(results), width="stretch", hide_index=True)
+        st.dataframe(
+            display_indian_dataframe(pd.DataFrame(results)),
+            width="stretch",
+            hide_index=True,
+            alt="Illustrative storage facilities matching the selected filters",
+        )
         st.info("Contact details are intentionally omitted. Confirm terms and safety directly with a verified provider.")
     else:
         st.info("No sample facilities match those filters. Try another district or rate.")
@@ -317,7 +360,12 @@ def render_schemes_tab(schemes: pd.DataFrame) -> None:
     if filtered.empty:
         st.info("No placeholder matches this category.")
     else:
-        st.dataframe(filtered, width="stretch", hide_index=True)
+        st.dataframe(
+            filtered,
+            width="stretch",
+            hide_index=True,
+            alt="Scheme and insurance placeholder records with verification status",
+        )
     st.markdown(
         "Before applying, verify the current program, dates, documents and eligibility directly with "
         "the relevant government department or its official portal. Never pay an intermediary based on this demo."
@@ -329,16 +377,28 @@ def render_machinery_tab(machinery: pd.DataFrame) -> None:
     st.caption("Listings and rates are illustrative. Submitting the form does not contact a provider or reserve equipment.")
     district = st.selectbox("Service district", sorted(machinery["district"].unique()), key="machine_district")
     filtered = filter_machinery(machinery.to_dict("records"), district=district)
-    st.dataframe(pd.DataFrame(filtered), width="stretch", hide_index=True)
+    st.dataframe(
+        display_indian_dataframe(pd.DataFrame(filtered)),
+        width="stretch",
+        hide_index=True,
+        alt="Illustrative machinery listings in the selected district",
+    )
     with st.form("machinery_request"):
         selected = st.selectbox("Equipment of interest", [item["machine"] for item in filtered] or ["No listings"])
-        requested_date = st.date_input("Preferred date", value=date.today())
+        requested_date = st.date_input(
+            "Preferred date",
+            value=date.today(),
+            format="DD/MM/YYYY",
+        )
         submitted = st.form_submit_button("Preview request")
     if submitted:
         if not filtered or selected == "No listings":
             st.info("There are no sample listings for this district.")
         else:
-            st.success(f"Demo preview only: {selected} requested for {requested_date.isoformat()}. No booking was made.")
+            st.success(
+                f"Demo preview only: {selected} requested for "
+                f"{format_indian_date(requested_date)}. No booking was made."
+            )
 
 
 def render_finance_tab() -> None:
@@ -370,9 +430,197 @@ def render_finance_tab() -> None:
     third.metric("Net cash flow", money(summary["net"]))
     rows = pd.DataFrame(st.session_state.finance_rows)
     if not rows.empty:
-        st.dataframe(rows, width="stretch", hide_index=True)
+        displayed_rows = display_indian_dataframe(rows)
+        displayed_rows["date"] = displayed_rows["date"].map(format_indian_date)
+        st.dataframe(
+            displayed_rows,
+            width="stretch",
+            hide_index=True,
+            alt="Session-only farm income and expense entries",
+        )
     else:
         st.info("No transactions yet. Add an entry or load the sample ledger.")
+
+
+def render_regional_standards_tab(crops: pd.DataFrame) -> None:
+    st.subheader("Units, Indian formats & agricultural terminology")
+    st.caption(
+        "Conversion outputs are calculated from the entered numeric values. "
+        "Formats change presentation only; stored calculations remain numeric."
+    )
+
+    st.markdown(f"### Fertilizer dose ({HINDI_AGRICULTURAL_TERMS['fertilizer_dose']})")
+    fertilizer_left, fertilizer_right = st.columns(2)
+    fertilizer_value = fertilizer_left.number_input(
+        "Fertilizer quantity",
+        min_value=0.0,
+        value=10.0,
+        step=0.5,
+        key="regional_fertilizer_value",
+    )
+    fertilizer_from = fertilizer_left.selectbox(
+        "From fertilizer unit",
+        FERTILIZER_UNITS,
+        key="regional_fertilizer_from",
+    )
+    fertilizer_to = fertilizer_right.selectbox(
+        "Convert fertilizer rate to",
+        FERTILIZER_UNITS,
+        index=1,
+        key="regional_fertilizer_to",
+    )
+    fertilizer_result = convert_fertilizer_rate(
+        fertilizer_value,
+        fertilizer_from,
+        fertilizer_to,
+    )
+    fertilizer_right.metric(
+        "Equivalent fertilizer rate",
+        f"{format_indian_number(fertilizer_result, 3)} {fertilizer_to}",
+    )
+
+    st.markdown(f"### Water & irrigation ({HINDI_AGRICULTURAL_TERMS['irrigation_requirement']})")
+    water_left, water_right = st.columns(2)
+    water_value = water_left.number_input(
+        "Water volume",
+        min_value=0.0,
+        value=1000.0,
+        step=100.0,
+        key="regional_water_value",
+    )
+    water_from = water_left.selectbox(
+        "From water unit",
+        WATER_UNITS,
+        key="regional_water_from",
+    )
+    water_to = water_right.selectbox(
+        "Convert water volume to",
+        WATER_UNITS,
+        index=1,
+        key="regional_water_to",
+    )
+    water_result = convert_water_volume(water_value, water_from, water_to)
+    water_right.metric(
+        "Equivalent water volume",
+        f"{format_indian_number(water_result, 3)} {water_to}",
+    )
+    irrigated_area = st.number_input(
+        "Irrigated area (hectares)",
+        min_value=0.0,
+        value=1.0,
+        step=0.1,
+        key="regional_irrigated_area",
+    )
+    irrigation_depth = st.number_input(
+        "Irrigation depth (millimetres)",
+        min_value=0.0,
+        value=25.0,
+        step=1.0,
+        key="regional_irrigation_depth",
+    )
+    required_cubic_metres = irrigation_requirement(irrigated_area, irrigation_depth)
+    st.metric(
+        "Estimated irrigation volume",
+        f"{format_indian_number(required_cubic_metres, 3)} cubic metres",
+        help="1 mm applied over 1 hectare equals 10 cubic metres; this is a volume calculation, not an agronomic recommendation.",
+    )
+    st.caption(
+        f"Equivalent volume: "
+        f"{format_indian_number(convert_water_volume(required_cubic_metres, 'Cubic Metre', 'Litre'), 0)} litres."
+    )
+
+    st.markdown(f"### Distance ({HINDI_AGRICULTURAL_TERMS['distance']})")
+    distance_left, distance_right = st.columns(2)
+    distance_value = distance_left.number_input(
+        "Distance",
+        min_value=0.0,
+        value=1.0,
+        step=0.1,
+        key="regional_distance_value",
+    )
+    distance_from = distance_left.selectbox(
+        "From distance unit",
+        DISTANCE_UNITS,
+        key="regional_distance_from",
+    )
+    distance_to = distance_right.selectbox(
+        "Convert distance to",
+        DISTANCE_UNITS,
+        index=1,
+        key="regional_distance_to",
+    )
+    distance_result = convert_distance(distance_value, distance_from, distance_to)
+    distance_right.metric(
+        "Equivalent distance",
+        f"{format_indian_number(distance_result, 3)} {distance_to.lower()}",
+    )
+
+    st.markdown("### Indian display formats")
+    st.caption(
+        f"Currency: {format_inr(100000)} · Number: {format_indian_number(1234567)} · "
+        f"Date: {format_indian_date(date(2025, 3, 5))}"
+    )
+    glossary = pd.DataFrame(
+        [
+            {"English": term.replace("_", " ").title(), "Hindi": translation}
+            for term, translation in HINDI_AGRICULTURAL_TERMS.items()
+        ]
+    )
+    st.dataframe(
+        glossary,
+        width="stretch",
+        hide_index=True,
+        alt="Hindi translations for selected agricultural terms",
+    )
+    st.caption("This is a focused agricultural glossary, not a full Hindi translation of the interface.")
+
+    st.markdown(
+        f"### Madhya Pradesh district setup ({HINDI_AGRICULTURAL_TERMS['district']}, "
+        f"{HINDI_AGRICULTURAL_TERMS['crop']}, {HINDI_AGRICULTURAL_TERMS['mandi']})"
+    )
+    st.warning(
+        "No verified MP district, crop-suitability or mandi source is included. "
+        "This form is a session-only configuration template; entered records remain unverified."
+    )
+    st.caption(
+        "Enter district names from a source you trust. Crop choices come from the synthetic demo catalog "
+        "and do not establish local suitability."
+    )
+    with st.form("mp_district_configuration"):
+        district_name = st.text_input("District name")
+        crop_options = crops["crop"].tolist() if "crop" in crops.columns else []
+        selected_crops = st.multiselect("Crop options from demo catalog", crop_options)
+        mandi_names = st.text_input("Mandi names (comma-separated)")
+        saved = st.form_submit_button("Save district configuration")
+    if saved:
+        try:
+            st.session_state.mp_district_config = set_mp_district_configuration(
+                st.session_state.mp_district_config,
+                district_name,
+                selected_crops,
+                mandi_names.split(","),
+            )
+            st.success("Saved this unverified configuration for the current session.")
+        except ValueError as error:
+            st.error(str(error))
+    district_rows = [
+        {
+            "District": district,
+            "Crops": ", ".join(entry["crops"]),
+            "Mandis": ", ".join(entry["mandis"]),
+            "Provenance": entry["provenance"],
+        }
+        for district, entry in st.session_state.mp_district_config["districts"].items()
+    ]
+    if district_rows:
+        st.dataframe(
+            pd.DataFrame(district_rows),
+            width="stretch",
+            hide_index=True,
+            alt="User-entered, unverified district crop and mandi configuration",
+        )
+    else:
+        st.info("No district configuration has been entered in this session.")
 
 
 def main() -> None:
@@ -404,6 +652,7 @@ def main() -> None:
     tabs = st.tabs([
         "Crop & farm", "Profit simulator", "Mandi prices", "Sell or store",
         "Storage", "Crop health", "Schemes", "Machinery", "Finance",
+        "Units & regional",
     ])
     with tabs[0]:
         render_crop_tab(crop_data)
@@ -423,6 +672,8 @@ def main() -> None:
         render_machinery_tab(read_csv("machinery_listings.csv"))
     with tabs[8]:
         render_finance_tab()
+    with tabs[9]:
+        render_regional_standards_tab(crop_data)
     st.divider()
     st.caption("Prototype only · Validate agronomic and commercial decisions with trusted local experts.")
 

@@ -5,9 +5,24 @@ from krishimitra.modules.crop_recommendation import estimate_profit, recommend_c
 from krishimitra.modules.finance import summarize_finances
 from krishimitra.modules.mandi import build_demo_forecast, latest_price
 from krishimitra.modules.machinery import filter_machinery
+from krishimitra.modules.regional import (
+    empty_mp_district_configuration,
+    format_indian_date,
+    format_indian_number,
+    format_inr,
+    set_mp_district_configuration,
+)
 from krishimitra.modules.sell_or_store import compare_sell_or_store
 from krishimitra.modules.storage import search_storage
-from krishimitra.modules.units import LocalAreaConversion, area_to_hectares, convert_weight
+from krishimitra.modules.units import (
+    LocalAreaConversion,
+    area_to_hectares,
+    convert_distance,
+    convert_fertilizer_rate,
+    convert_water_volume,
+    convert_weight,
+    irrigation_requirement,
+)
 
 
 class CoreLogicTests(unittest.TestCase):
@@ -76,6 +91,59 @@ class CoreLogicTests(unittest.TestCase):
         self.assertEqual(convert_weight(1, "Metric Tonne", "Quintal"), 10)
         self.assertEqual(convert_weight(250, "Kilogram", "Quintal"), 2.5)
         self.assertEqual(convert_weight(3, "Quintal", "Kilogram"), 300)
+
+    def test_fertilizer_rates_convert_through_kg_per_hectare(self):
+        self.assertAlmostEqual(
+            convert_fertilizer_rate(1, "Kilogram/Acre", "Kilogram/Hectare"),
+            1 / 0.40468564224,
+        )
+        self.assertAlmostEqual(
+            convert_fertilizer_rate(1000, "Gram/Acre", "Kilogram/Hectare"),
+            1 / 0.40468564224,
+        )
+        self.assertAlmostEqual(
+            convert_fertilizer_rate(2.47105381467, "Kilogram/Hectare", "Kilogram/Acre"),
+            1,
+            places=9,
+        )
+        with self.assertRaisesRegex(ValueError, "finite, non-negative"):
+            convert_fertilizer_rate(-1, "Kilogram/Acre", "Kilogram/Hectare")
+
+    def test_water_volume_and_irrigation_requirement(self):
+        self.assertEqual(convert_water_volume(1, "Cubic Metre", "Litre"), 1000)
+        self.assertEqual(convert_water_volume(5000, "Litre", "Cubic Metre"), 5)
+        self.assertEqual(irrigation_requirement(2, 25), 500)
+        self.assertEqual(irrigation_requirement(2, 25, "Litre"), 500000)
+        with self.assertRaisesRegex(ValueError, "Irrigated area"):
+            irrigation_requirement(-1, 25)
+
+    def test_distance_conversions(self):
+        self.assertEqual(convert_distance(3, "Kilometre", "Metre"), 3000)
+        self.assertEqual(convert_distance(750, "Metre", "Kilometre"), 0.75)
+        with self.assertRaisesRegex(ValueError, "Unsupported distance"):
+            convert_distance(1, "Mile", "Metre")
+
+    def test_indian_display_formats_keep_explicit_presentation_rules(self):
+        self.assertEqual(format_indian_number(1234567), "12,34,567")
+        self.assertEqual(format_indian_number(123456.5, 2), "1,23,456.50")
+        self.assertEqual(format_inr(100000), "₹1,00,000")
+        self.assertEqual(format_inr(-1234.5, 2), "-₹1,234.50")
+        self.assertEqual(format_indian_date("2025-03-05"), "05/03/2025")
+
+    def test_mp_district_configuration_starts_empty_and_marks_user_entries(self):
+        configuration = empty_mp_district_configuration()
+        self.assertEqual(configuration["districts"], {})
+        updated = set_mp_district_configuration(
+            configuration,
+            "  Sehore ",
+            ["Wheat", "Wheat"],
+            ["Demo mandi", " Demo mandi "],
+        )
+        self.assertEqual(updated["districts"]["Sehore"]["crops"], ["Wheat"])
+        self.assertEqual(updated["districts"]["Sehore"]["mandis"], ["Demo mandi"])
+        self.assertIn("not independently verified", updated["districts"]["Sehore"]["provenance"])
+        with self.assertRaisesRegex(ValueError, "district name"):
+            set_mp_district_configuration(configuration, " ", [], [])
 
     def test_forecast_uses_recent_mean_and_latest_price(self):
         observations = [

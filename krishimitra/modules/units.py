@@ -7,6 +7,9 @@ from math import isfinite
 AREA_UNITS = ("Hectare", "Acre", "Bigha", "Biswa")
 WEIGHT_UNITS = ("Kilogram", "Quintal", "Metric Tonne")
 LOCAL_AREA_UNITS = ("Bigha", "Biswa")
+FERTILIZER_UNITS = ("Kilogram/Acre", "Kilogram/Hectare", "Gram/Acre")
+WATER_UNITS = ("Litre", "Cubic Metre")
+DISTANCE_UNITS = ("Kilometre", "Metre")
 
 HECTARES_PER_ACRE = 0.40468564224
 KILOGRAMS_PER_WEIGHT_UNIT = {
@@ -14,6 +17,13 @@ KILOGRAMS_PER_WEIGHT_UNIT = {
     "Quintal": 100.0,
     "Metric Tonne": 1000.0,
 }
+KILOGRAMS_PER_HECTARE_PER_FERTILIZER_UNIT = {
+    "Kilogram/Acre": 1 / HECTARES_PER_ACRE,
+    "Kilogram/Hectare": 1.0,
+    "Gram/Acre": 0.001 / HECTARES_PER_ACRE,
+}
+LITRES_PER_WATER_UNIT = {"Litre": 1.0, "Cubic Metre": 1000.0}
+METRES_PER_DISTANCE_UNIT = {"Kilometre": 1000.0, "Metre": 1.0}
 
 
 @dataclass(frozen=True)
@@ -69,3 +79,58 @@ def convert_weight(value: float, from_unit: str, to_unit: str) -> float:
     except KeyError as error:
         raise ValueError(f"Unsupported weight unit: {error.args[0]}.") from error
     return amount * kilograms_per_from_unit / kilograms_per_to_unit
+
+
+def convert_fertilizer_rate(value: float, from_unit: str, to_unit: str) -> float:
+    """Convert a fertilizer application rate through the canonical kg/hectare unit."""
+    amount = float(value)
+    if not isfinite(amount) or amount < 0:
+        raise ValueError("Fertilizer rate must be a finite, non-negative number.")
+    try:
+        kilograms_per_hectare_from = KILOGRAMS_PER_HECTARE_PER_FERTILIZER_UNIT[from_unit]
+        kilograms_per_hectare_to = KILOGRAMS_PER_HECTARE_PER_FERTILIZER_UNIT[to_unit]
+    except KeyError as error:
+        raise ValueError(f"Unsupported fertilizer rate unit: {error.args[0]}.") from error
+    return amount * kilograms_per_hectare_from / kilograms_per_hectare_to
+
+
+def convert_water_volume(value: float, from_unit: str, to_unit: str) -> float:
+    """Convert water volume between litres and cubic metres."""
+    amount = float(value)
+    if not isfinite(amount) or amount < 0:
+        raise ValueError("Water volume must be a finite, non-negative number.")
+    try:
+        litres_per_from_unit = LITRES_PER_WATER_UNIT[from_unit]
+        litres_per_to_unit = LITRES_PER_WATER_UNIT[to_unit]
+    except KeyError as error:
+        raise ValueError(f"Unsupported water unit: {error.args[0]}.") from error
+    return amount * litres_per_from_unit / litres_per_to_unit
+
+
+def irrigation_requirement(
+    area_hectares: float,
+    depth_millimetres: float,
+    water_unit: str = "Cubic Metre",
+) -> float:
+    """Return irrigation volume; 1 mm over 1 hectare equals 10 cubic metres."""
+    area = float(area_hectares)
+    depth = float(depth_millimetres)
+    if not isfinite(area) or area < 0:
+        raise ValueError("Irrigated area must be a finite, non-negative number.")
+    if not isfinite(depth) or depth < 0:
+        raise ValueError("Irrigation depth must be a finite, non-negative number.")
+    cubic_metres = area * depth * 10
+    return convert_water_volume(cubic_metres, "Cubic Metre", water_unit)
+
+
+def convert_distance(value: float, from_unit: str, to_unit: str) -> float:
+    """Convert distance between metres and kilometres."""
+    amount = float(value)
+    if not isfinite(amount) or amount < 0:
+        raise ValueError("Distance must be a finite, non-negative number.")
+    try:
+        metres_per_from_unit = METRES_PER_DISTANCE_UNIT[from_unit]
+        metres_per_to_unit = METRES_PER_DISTANCE_UNIT[to_unit]
+    except KeyError as error:
+        raise ValueError(f"Unsupported distance unit: {error.args[0]}.") from error
+    return amount * metres_per_from_unit / metres_per_to_unit

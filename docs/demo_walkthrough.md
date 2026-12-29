@@ -7,5 +7,6 @@
 3. In **Mandi prices**, show the synthetic sample time series, then expand the baseline forecast. It repeats a recent average; it is deliberately not represented as a trained model.
 4. In **Sell or store**, adjust possible future price, storage duration, daily rate and loss. Discuss which assumptions would need local verification before acting.
 5. Explore the **Storage**, **Crop health**, **Schemes**, **Machinery** and **Finance** tabs. Emphasize the symptom guide is not a diagnosis, scheme rows are placeholders, machinery requests are previews only, and finance entries are session-only.
+6. In **Units & regional**, convert fertilizer rates, water volumes and distances; estimate irrigation volume from hectares and millimetres; inspect the Indian currency/number/date examples and the Hindi glossary. The district configuration starts empty and stores user-entered, unverified values only for the current session.
 
 Suggested close: “The prototype demonstrates a connected decision flow. A production service would need locally verified datasets, expert agronomy review, privacy/security work and real provider/government integrations.”
