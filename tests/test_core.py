@@ -1,6 +1,13 @@
 import unittest
 
 from krishimitra.modules.crop_health import get_guidance
+from krishimitra.modules.agronomy import (
+    AGRONOMY_SAMPLE_PROVENANCE,
+    SOIL_PROFILE_PROVENANCE,
+    input_cost_breakdown,
+    nutrient_requirements,
+    save_district_soil_profile,
+)
 from krishimitra.modules.crop_recommendation import estimate_profit, recommend_crops
 from krishimitra.modules.finance import summarize_finances
 from krishimitra.modules.mandi import build_demo_forecast, latest_price
@@ -34,6 +41,115 @@ class CoreLogicTests(unittest.TestCase):
         result = recommend_crops(rows, soil="Loamy", season="Rabi", water_mm=450)
         self.assertEqual(result[0]["crop"], "A")
         self.assertEqual(result[0]["score"], 3)
+
+    def test_crop_suitability_uses_seasonal_soil_water_and_weather_inputs(self):
+        crops = [
+            {
+                "crop": "Flexible crop",
+                "soil_types": "Loamy",
+                "seasons": "Rabi,Zaid",
+                "water_need_mm": 300,
+                "soil_ph_min": 6,
+                "soil_ph_max": 7.5,
+                "soil_moisture_min_pct": 10,
+                "soil_moisture_max_pct": 30,
+                "temperature_min_c": 10,
+                "temperature_max_c": 25,
+            },
+            {
+                "crop": "Dry-season crop",
+                "soil_types": "Sandy",
+                "seasons": "Kharif",
+                "water_need_mm": 500,
+                "soil_ph_min": 5,
+                "soil_ph_max": 6,
+                "soil_moisture_min_pct": 5,
+                "soil_moisture_max_pct": 15,
+                "temperature_min_c": 25,
+                "temperature_max_c": 35,
+            },
+        ]
+        result = recommend_crops(
+            crops,
+            soil="Loamy",
+            season="Zaid",
+            water_mm=100,
+            rainfall_mm=200,
+            soil_ph=7,
+            soil_moisture_pct=20,
+            weather_temperature_c=22,
+        )
+        self.assertEqual(result[0]["crop"], "Flexible crop")
+        self.assertEqual(result[0]["score"], 6)
+        self.assertEqual(result[0]["criteria_count"], 6)
+        self.assertEqual(result[0]["available_water_mm"], 300)
+        self.assertIn("includes 200 mm user-entered forecast rain", result[0]["reasons"])
+        with self.assertRaisesRegex(ValueError, "finite and non-negative"):
+            recommend_crops(
+                crops, soil="Loamy", season="Zaid", water_mm=-10, rainfall_mm=20
+            )
+        dry_scenario = recommend_crops(
+            crops,
+            soil="Loamy",
+            season="Zaid",
+            water_mm=100,
+            rainfall_mm=0,
+            soil_ph=7,
+            soil_moisture_pct=20,
+            weather_temperature_c=22,
+        )
+        self.assertEqual(dry_scenario[0]["score"], 5)
+
+    def test_district_soil_profile_is_user_entered_and_validated(self):
+        profile = save_district_soil_profile(
+            {},
+            district=" Sehore ",
+            soil_type="Loamy",
+            soil_ph=7.1,
+            soil_moisture_pct=22,
+            source_notes="Example soil test",
+        )
+        self.assertEqual(profile["Sehore"]["soil_ph"], 7.1)
+        self.assertEqual(profile["Sehore"]["soil_moisture_pct"], 22)
+        self.assertEqual(profile["Sehore"]["provenance"], SOIL_PROFILE_PROVENANCE)
+        with self.assertRaisesRegex(ValueError, "source or measurement notes"):
+            save_district_soil_profile(
+                {}, district="Sehore", soil_type="Loamy", soil_ph=None,
+                soil_moisture_pct=None, source_notes="",
+            )
+        with self.assertRaisesRegex(ValueError, "between 0 and 14"):
+            save_district_soil_profile(
+                {}, district="Sehore", soil_type="Loamy", soil_ph=15,
+                soil_moisture_pct=None, source_notes="Soil test",
+            )
+
+    def test_npk_planning_quantities_scale_with_hectares(self):
+        crop = {
+            "nitrogen_kg_per_ha": 100,
+            "phosphate_kg_per_ha": 50,
+            "potash_kg_per_ha": 40,
+        }
+        result = nutrient_requirements(crop, 2.5)
+        self.assertEqual(result["N_kg_total"], 250)
+        self.assertEqual(result["P2O5_kg_total"], 125)
+        self.assertEqual(result["K2O_kg_total"], 100)
+        with self.assertRaisesRegex(ValueError, "non-negative"):
+            nutrient_requirements({**crop, "nitrogen_kg_per_ha": -1}, 1)
+
+    def test_input_cost_components_fit_within_existing_all_in_cost(self):
+        crop = {
+            "cost_per_ha": 48000,
+            "seed_cost_inr_per_ha": 3500,
+            "fertilizer_cost_inr_per_ha": 12000,
+            "pesticide_cost_inr_per_ha": 4500,
+        }
+        result = input_cost_breakdown(crop, 2)
+        self.assertEqual(result["inputs"]["Seed"], 7000)
+        self.assertEqual(result["other_cost"], 56000)
+        self.assertEqual(result["total_cost"], 96000)
+        self.assertEqual(AGRONOMY_SAMPLE_PROVENANCE, "Synthetic demonstration assumption; not verified agronomic guidance.")
+        with self.assertRaisesRegex(ValueError, "exceed"):
+            input_cost_breakdown({**crop, "seed_cost_inr_per_ha": 50000}, 1)
 
     def test_profit_formula_and_input_validation(self):
         crop = {

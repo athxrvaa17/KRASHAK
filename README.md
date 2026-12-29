@@ -9,6 +9,8 @@ This app is an offline prototype. **Every price, yield, cost, storage facility, 
 ## Features
 
 - Farm profile and transparent rule-based crop-fit ranking (soil, season, water assumption).
+- Optional user-entered district soil profiles (soil type, pH and moisture) and local weather-scenario inputs, with water availability adjusted by entered forecast rain; no district soil database or live weather feed is supplied.
+- Rule-based NPK planning quantities, a Kharif/Rabi/Zaid calendar, and seed/fertilizer/pesticide cost breakdowns using synthetic catalog assumptions that are prominently marked unverified.
 - Gross-margin simulator with visible assumptions and editable price/yield scenario.
 - Farm area entry in hectares, acres, Bigha or Biswa; Bigha/Biswa require a verified district- and village-specific conversion and source.
 - Standard crop yield assumptions in metric tonnes per hectare, with kilogram, quintal and metric-tonne display options and ₹/quintal pricing.
@@ -72,11 +74,13 @@ Then open `http://localhost:8501`.
 
 ## Data provenance and limitations
 
-Files under `data/sample/` were authored solely to make the demonstration interactive; they are not sourced from a market, government agency, provider or farmer record. Dates and prices are synthetic. The crop catalog contains rough sample assumptions and no location-specific calibration. The forecast repeats an average and has no predictive validation. Replace these files only with appropriately licensed, verified, current sources and expose provenance/update time before any real-world use.
+Files under `data/sample/` were authored solely to make the demonstration interactive; they are not sourced from a market, government agency, provider or farmer record. Dates, prices, soil/weather ranges, NPK references, input costs, crop windows and crop profiles are synthetic. The crop catalog contains rough sample assumptions and no location-specific calibration. The forecast repeats an average and has no predictive validation. Replace these files only with appropriately licensed, verified, current sources and expose provenance/update time before any real-world use.
 
 Crop catalog yields use metric tonnes per hectare; crop farmgate prices and mandi observations use Indian rupees per quintal. Weight conversion uses 100 kilograms per quintal and 1,000 kilograms per metric tonne. Hectares and acres use a fixed standard conversion. Bigha and Biswa sizes are not assumed: users must provide and confirm a source-backed hectares-per-unit factor for the entered district and village before those values are converted.
 
 Fertilizer-rate conversions use kg/hectare as the calculation basis, with the standard acre/hectare relationship. Irrigation volume uses 1 mm over 1 hectare = 10 cubic metres; this computes volume only and is not an agronomic recommendation. Numeric values remain numeric in calculation and source data; Indian grouping and DD/MM/YYYY are display formats. The district configuration form is session-only and unverified, and the Hindi glossary does not translate the full interface.
+
+Crop suitability uses explicit catalog soil, season, pH, moisture, water and optional user-entered weather ranges; the scores are transparent demo fit checks, not a predictive model. District soil profiles are supplied by the user, saved for the current session, and displayed as unverified. No official MP soil dataset, seasonal calendar, live weather feed, verified NPK prescription, or local seed/fertilizer/pesticide price source is included. `data/sample/agronomy_profiles.csv` is synthetic starter content; its rates and prices must be checked against a Soil Health Card, approved labels, local agronomists and current supplier quotes before any real-world use. Input-cost components are shown within the crop catalog's existing all-in cost, not added a second time.
 
 ## Project layout
 

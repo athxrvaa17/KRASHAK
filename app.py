@@ -6,6 +6,12 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from krishimitra.modules.agronomy import (
+    AGRONOMY_SAMPLE_PROVENANCE,
+    input_cost_breakdown,
+    nutrient_requirements,
+    save_district_soil_profile,
+)
 from krishimitra.modules.crop_recommendation import estimate_profit, recommend_crops
 from krishimitra.modules.crop_health import get_guidance
 from krishimitra.modules.finance import summarize_finances
@@ -53,9 +59,11 @@ def _init_state() -> None:
         "farm_soil": "Loamy",
         "farm_season": "Rabi",
         "farm_water": 450,
-        "farm_district": "Jaipur",
+        "farm_district": "",
         "finance_rows": None,
         "mp_district_config": empty_mp_district_configuration(),
+        "district_soil_profiles": {},
+        "farm_saved_soil_profile": "Current inputs",
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -77,6 +85,17 @@ def display_indian_dataframe(frame: pd.DataFrame) -> pd.DataFrame:
                 lambda value: format_inr(value) if pd.notna(value) else ""
             )
     return displayed
+
+
+def _load_selected_soil_profile() -> None:
+    district = st.session_state["farm_saved_soil_profile"]
+    profile = st.session_state["district_soil_profiles"].get(district)
+    if profile is not None:
+        st.session_state["farm_district"] = profile["district"]
+        st.session_state["farm_soil"] = profile["soil_type"]
+        st.session_state["farm_soil_ph"] = profile["soil_ph"]
+        st.session_state["farm_soil_moisture_pct"] = profile["soil_moisture_pct"]
+        st.session_state["farm_soil_source_notes"] = profile["source_notes"]
 
 
 def _update_local_area_confirmation(
@@ -168,38 +187,171 @@ def render_area_input(label: str, *, key_prefix: str, default_value: float) -> f
 
 def render_crop_tab(crops: pd.DataFrame) -> None:
     st.subheader("1. Start with your farm")
-    st.caption("Illustrative demo profile — change the values to explore the recommendations.")
+    st.caption("Rule-based demo profile. Crop ranges and recommendations are illustrative, not verified agronomic guidance.")
+    saved_profiles = st.session_state.district_soil_profiles
+    st.selectbox(
+        "Load saved district soil profile",
+        ["Current inputs", *sorted(saved_profiles)],
+        key="farm_saved_soil_profile",
+        on_change=_load_selected_soil_profile,
+        help="Saved profiles are user-entered and retained only in this session.",
+    )
     left, right = st.columns(2)
     with left:
+        st.text_input("Farm district", key="farm_district")
         st.selectbox("Soil type", ["Loamy", "Clay", "Sandy"], key="farm_soil")
         st.selectbox("Growing season", ["Kharif", "Rabi", "Zaid"], key="farm_season")
+        soil_ph = st.number_input(
+            "Measured soil pH (optional)",
+            min_value=0.0,
+            max_value=14.0,
+            value=None,
+            step=0.1,
+            key="farm_soil_ph",
+            help="Enter a soil-test result if available; this app does not infer pH from district.",
+        )
+        soil_moisture_pct = st.number_input(
+            "Measured soil moisture (%) (optional)",
+            min_value=0.0,
+            max_value=100.0,
+            value=None,
+            step=1.0,
+            key="farm_soil_moisture_pct",
+            help="Enter a reading from your own instrument or test and note its method before saving.",
+        )
+        source_notes = st.text_input(
+            "Soil test source or measurement notes",
+            key="farm_soil_source_notes",
+        )
+        if st.button("Save district soil profile", key="save_district_soil_profile"):
+            try:
+                st.session_state.district_soil_profiles = save_district_soil_profile(
+                    st.session_state.district_soil_profiles,
+                    district=st.session_state.farm_district,
+                    soil_type=st.session_state.farm_soil,
+                    soil_ph=soil_ph,
+                    soil_moisture_pct=soil_moisture_pct,
+                    source_notes=source_notes,
+                )
+                st.success("Saved this user-entered, unverified soil profile for the current session.")
+            except ValueError as error:
+                st.error(str(error))
     with right:
         area_ha = render_area_input(
             "Farm area",
             key_prefix="farm_area",
             default_value=2.0,
         )
-        st.number_input("Available seasonal water (mm)", min_value=0, max_value=2000, step=25, key="farm_water")
+        st.number_input(
+            "Available irrigation water (mm)",
+            min_value=0,
+            max_value=2000,
+            step=25,
+            key="farm_water",
+            help="User estimate for the growing period. Add locally forecast rainfall below only if available.",
+        )
+        include_weather = st.checkbox(
+            "Include a locally checked weather forecast",
+            key="farm_include_weather",
+            help="No live weather feed is connected; values entered here are not fetched or verified.",
+        )
+        rainfall_mm = 0.0
+        weather_temperature_c = None
+        if include_weather:
+            forecast_rainfall = st.number_input(
+                "Forecast rainfall total (mm, optional)",
+                min_value=0.0,
+                value=None,
+                step=5.0,
+                key="farm_forecast_rainfall_mm",
+            )
+            weather_temperature_c = st.number_input(
+                "Forecast mean temperature (°C, optional)",
+                min_value=-20.0,
+                max_value=60.0,
+                value=None,
+                step=1.0,
+                key="farm_forecast_temperature_c",
+            )
+            if forecast_rainfall is not None:
+                rainfall_mm = forecast_rainfall
+            st.caption("Forecast ranges in the crop catalog are synthetic; use this only to explore a scenario.")
     if area_ha is None:
         return
     st.caption(f"Farm area normalized for calculations: {area_ha:.3f} hectares.")
+
+    soil_profile = st.session_state.district_soil_profiles.get(
+        st.session_state.farm_district.strip()
+    )
+    if soil_profile:
+        st.caption(
+            f"District profile: {soil_profile['district']} · {soil_profile['provenance']} "
+            f"· notes: {soil_profile['source_notes']}"
+        )
 
     ranked = recommend_crops(
         crops.to_dict("records"),
         soil=st.session_state.farm_soil,
         season=st.session_state.farm_season,
         water_mm=int(st.session_state.farm_water),
+        soil_ph=soil_ph,
+        soil_moisture_pct=soil_moisture_pct,
+        rainfall_mm=rainfall_mm,
+        weather_temperature_c=weather_temperature_c,
     )
     st.subheader("Crop recommendation")
     if not ranked:
-        st.info("No crop profiles are available yet. Add verified local crop data to continue.")
+        st.info("No crop profiles are available yet. Add reviewed crop data to continue.")
         return
     for crop in ranked[:3]:
         st.markdown(
-            f"**{crop['crop']}** · {crop['score']}/3 match  \n"
+            f"**{crop['crop']}** · {crop['score']}/{crop['criteria_count']} sample fit checks  \n"
             f"{' · '.join(crop['reasons'])}"
         )
-    st.caption("Rule-based fit only; validate locally with an agricultural expert before planting.")
+    st.caption(
+        f"Rule-based scenario only; sample ranges and calendar source: {AGRONOMY_SAMPLE_PROVENANCE} "
+        "Validate with a local agriculture expert before planting."
+    )
+
+    top_crop = ranked[0]
+    npk = nutrient_requirements(top_crop, area_ha)
+    st.subheader(f"Illustrative NPK planning reference · {top_crop['crop']}")
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {"Nutrient": nutrient, "Sample rate (kg/ha)": npk[f"{nutrient}_kg_per_ha"],
+                 f"Illustrative amount for {area_ha:g} ha (kg)": npk[f"{nutrient}_kg_total"]}
+                for nutrient in ("N", "P2O5", "K2O")
+            ]
+        ),
+        width="stretch",
+        hide_index=True,
+        alt=f"Illustrative nitrogen, phosphate and potash planning rates for {top_crop['crop']}",
+    )
+    st.warning(
+        "These synthetic NPK values are not a fertilizer prescription. Use the current Soil Health Card, "
+        "product labels and local agronomist guidance; do not apply fertilizer from this demo alone."
+    )
+
+    st.subheader("Seasonal crop calendar")
+    season_rows = [
+        {
+            "Crop": row["crop"],
+            "Season": row["seasons"],
+            "Illustrative sowing window": row["sowing_window"],
+            "Status": row["reference_status"],
+        }
+        for row in crops.to_dict("records")
+        if st.session_state.farm_season.lower()
+        in [season.strip().lower() for season in str(row["seasons"]).split(",")]
+    ]
+    st.dataframe(
+        pd.DataFrame(season_rows),
+        width="stretch",
+        hide_index=True,
+        alt="Synthetic, unverified crop calendar entries for the selected season",
+    )
+    st.caption("Season and sowing windows are starter examples, not an official Madhya Pradesh crop calendar.")
 
 
 def render_profit_tab(crops: pd.DataFrame) -> None:
@@ -241,6 +393,27 @@ def render_profit_tab(crops: pd.DataFrame) -> None:
     a.metric("Illustrative revenue", money(estimate["revenue"]))
     b.metric("Illustrative cost", money(estimate["cost"]))
     c.metric("Gross margin", money(estimate["gross_margin"]))
+    input_costs = input_cost_breakdown(crop, area)
+    input_cost_rows = [
+        {"Cost component": name, "Illustrative amount": money(value)}
+        for name, value in input_costs["inputs"].items()
+    ]
+    input_cost_rows.extend(
+        [
+            {"Cost component": "Other cultivation costs", "Illustrative amount": money(input_costs["other_cost"])},
+            {"Cost component": "All-in catalog cost", "Illustrative amount": money(input_costs["total_cost"])},
+        ]
+    )
+    st.dataframe(
+        pd.DataFrame(input_cost_rows),
+        width="stretch",
+        hide_index=True,
+        alt=f"Illustrative seed, fertilizer, pesticide and other costs for {chosen}",
+    )
+    st.caption(
+        f"Seed/fertilizer/pesticide entries: {AGRONOMY_SAMPLE_PROVENANCE} "
+        "Prices are not local quotes. Listed components are included within, not added to, the catalog all-in cost."
+    )
     st.caption(
         f"Formula: {area:g} ha × {yield_metric_tonnes_per_ha:g} metric tonnes/ha × "
         f"{yield_factor}% yield × 10 quintals/metric tonne × {money(price)}/quintal − "
@@ -647,7 +820,14 @@ def main() -> None:
         unsafe_allow_html=True,
     )
     st.info("DEMO MODE: all prices, yields, costs, facilities, machinery and ledger entries are illustrative—not live or verified.")
-    crop_data = read_csv("crop_catalog.csv")
+    crop_data = read_csv("crop_catalog.csv").merge(
+        read_csv("agronomy_profiles.csv"),
+        on="crop",
+        how="left",
+        validate="one_to_one",
+    )
+    if crop_data["reference_status"].isna().any():
+        raise ValueError("Every crop needs an agronomy reference row, including its provenance status.")
     mandi_data = read_csv("mandi_prices.csv")
     tabs = st.tabs([
         "Crop & farm", "Profit simulator", "Mandi prices", "Sell or store",
