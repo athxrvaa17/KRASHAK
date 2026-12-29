@@ -13,6 +13,13 @@ from krishimitra.modules.mandi import build_demo_forecast, latest_price
 from krishimitra.modules.machinery import filter_machinery
 from krishimitra.modules.sell_or_store import compare_sell_or_store
 from krishimitra.modules.storage import search_storage
+from krishimitra.modules.units import (
+    AREA_UNITS,
+    WEIGHT_UNITS,
+    LocalAreaConversion,
+    area_to_hectares,
+    convert_weight,
+)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -26,7 +33,8 @@ def read_csv(name: str) -> pd.DataFrame:
 
 def _init_state() -> None:
     defaults = {
-        "farm_area": 2.0,
+        "farm_area_value": 2.0,
+        "farm_area_unit": "Hectare",
         "farm_soil": "Loamy",
         "farm_season": "Rabi",
         "farm_water": 450,
@@ -44,6 +52,93 @@ def money(value: float) -> str:
     return f"₹{value:,.0f}"
 
 
+def _update_local_area_confirmation(
+    key_prefix: str,
+    unit: str,
+    district: str,
+    village: str,
+    hectares_per_unit: float,
+    source: str,
+) -> None:
+    snapshot_key = f"{key_prefix}_verified_snapshot"
+    if st.session_state[f"{key_prefix}_verified"]:
+        st.session_state[snapshot_key] = (
+            unit,
+            district.strip(),
+            village.strip(),
+            float(hectares_per_unit),
+            source.strip(),
+        )
+    else:
+        st.session_state.pop(snapshot_key, None)
+
+
+def render_area_input(label: str, *, key_prefix: str, default_value: float) -> float | None:
+    unit = st.selectbox("Land area unit", AREA_UNITS, key=f"{key_prefix}_unit")
+    area_args = {
+        "min_value": 0.1,
+        "max_value": 500.0,
+        "step": 0.1,
+        "key": f"{key_prefix}_value",
+    }
+    if f"{key_prefix}_value" not in st.session_state:
+        area_args["value"] = default_value
+    value = st.number_input(label, **area_args)
+    local_conversion = None
+    if unit in ("Bigha", "Biswa"):
+        st.caption(
+            f"{unit} size varies by locality. Enter a factor verified for this specific "
+            "district and village; no Madhya Pradesh-wide value is assumed."
+        )
+        district = st.text_input("District", key=f"{key_prefix}_district")
+        village = st.text_input("Village", key=f"{key_prefix}_village")
+        hectares_per_unit = st.number_input(
+            f"Verified hectares per {unit}",
+            min_value=0.0,
+            value=0.0,
+            step=0.001,
+            format="%.4f",
+            key=f"{key_prefix}_hectares_per_local_unit",
+        )
+        source = st.text_input(
+            "Verification source",
+            placeholder="Local land record or authority consulted",
+            key=f"{key_prefix}_verification_source",
+        )
+        verified_key = f"{key_prefix}_verified"
+        verified = st.checkbox(
+            "I verified this conversion for the district and village above",
+            key=verified_key,
+            on_change=_update_local_area_confirmation,
+            args=(key_prefix, unit, district, village, hectares_per_unit, source),
+        )
+        current_details = (
+            unit,
+            district.strip(),
+            village.strip(),
+            float(hectares_per_unit),
+            source.strip(),
+        )
+        verified = verified and st.session_state.get(
+            f"{key_prefix}_verified_snapshot"
+        ) == current_details
+        if st.session_state[verified_key] and not verified:
+            st.warning("The locality, unit, factor, or source changed; uncheck and re-check to confirm the updated conversion.")
+        local_conversion = LocalAreaConversion(
+            unit=unit,
+            district=district,
+            village=village,
+            hectares_per_unit=hectares_per_unit,
+            source=source,
+            verified=verified,
+        )
+    try:
+        return area_to_hectares(value, unit, local_conversion=local_conversion)
+    except ValueError as error:
+        st.warning(str(error))
+        return None
+
+
 def render_crop_tab(crops: pd.DataFrame) -> None:
     st.subheader("1. Start with your farm")
     st.caption("Illustrative demo profile — change the values to explore the recommendations.")
@@ -52,8 +147,15 @@ def render_crop_tab(crops: pd.DataFrame) -> None:
         st.selectbox("Soil type", ["Loamy", "Clay", "Sandy"], key="farm_soil")
         st.selectbox("Growing season", ["Kharif", "Rabi", "Zaid"], key="farm_season")
     with right:
-        st.number_input("Farm area (hectares)", min_value=0.1, max_value=500.0, step=0.1, key="farm_area")
+        area_ha = render_area_input(
+            "Farm area",
+            key_prefix="farm_area",
+            default_value=2.0,
+        )
         st.number_input("Available seasonal water (mm)", min_value=0, max_value=2000, step=25, key="farm_water")
+    if area_ha is None:
+        return
+    st.caption(f"Farm area normalized for calculations: {area_ha:.3f} hectares.")
 
     ranked = recommend_crops(
         crops.to_dict("records"),
@@ -81,17 +183,41 @@ def render_profit_tab(crops: pd.DataFrame) -> None:
         return
     chosen = st.selectbox("Crop", crop_names, key="profit_crop")
     crop = crops.loc[crops["crop"] == chosen].iloc[0].to_dict()
-    area = st.number_input("Area (hectares)", min_value=0.1, max_value=500.0, value=float(st.session_state.farm_area), step=0.1)
+    area = render_area_input(
+        "Area",
+        key_prefix="profit_area",
+        default_value=2.0,
+    )
+    if area is None:
+        return
     yield_factor = st.slider("Yield scenario (% of catalog assumption)", 50, 150, 100, 5)
-    price = st.number_input("Expected farmgate price (₹/tonne)", min_value=0.0, value=float(crop["price_per_tonne"]), step=100.0)
-    estimate = estimate_profit(crop, area_ha=area, yield_factor=yield_factor / 100, price_per_tonne=price)
+    yield_metric_tonnes_per_ha = float(crop["expected_yield_metric_tonnes_per_hectare"])
+    yield_unit = st.selectbox("Show catalog yield as", WEIGHT_UNITS, index=2)
+    displayed_yield = convert_weight(yield_metric_tonnes_per_ha, "Metric Tonne", yield_unit)
+    st.caption(
+        f"Catalog yield: {displayed_yield:g} {yield_unit.lower()}/hectare "
+        f"(stored and calculated as {yield_metric_tonnes_per_ha:g} metric tonnes/hectare)."
+    )
+    price = st.number_input(
+        "Expected farmgate price (₹/quintal)",
+        min_value=0.0,
+        value=float(crop["price_inr_per_quintal"]),
+        step=100.0,
+    )
+    estimate = estimate_profit(
+        crop,
+        area_ha=area,
+        yield_factor=yield_factor / 100,
+        price_per_quintal=price,
+    )
     a, b, c = st.columns(3)
     a.metric("Illustrative revenue", money(estimate["revenue"]))
     b.metric("Illustrative cost", money(estimate["cost"]))
     c.metric("Gross margin", money(estimate["gross_margin"]))
     st.caption(
-        f"Formula: {area:g} ha × {crop['expected_yield_t_ha']} t/ha × "
-        f"{yield_factor}% yield × {money(price)}/t − {money(estimate['cost'])} estimated costs. "
+        f"Formula: {area:g} ha × {yield_metric_tonnes_per_ha:g} metric tonnes/ha × "
+        f"{yield_factor}% yield × 10 quintals/metric tonne × {money(price)}/quintal − "
+        f"{money(estimate['cost'])} estimated costs. "
         "Excludes finance, labor variation, taxes, transport and price uncertainty."
     )
 
@@ -105,7 +231,11 @@ def render_mandi_tab(mandi: pd.DataFrame) -> None:
     filtered = mandi[mandi["crop"] == crop].copy()
     filtered["date"] = pd.to_datetime(filtered["date"])
     latest = latest_price(filtered.to_dict("records"))
-    st.metric("Latest sample modal price", money(latest), help="Historical example only; not a live quote.")
+    st.metric(
+        "Latest sample modal price (₹/quintal)",
+        money(latest),
+        help="₹/quintal is the primary mandi price unit. Historical example only; not a live quote.",
+    )
     st.line_chart(filtered.set_index("date")["modal_price_inr_per_quintal"], y_label="₹ / quintal")
     forecast = build_demo_forecast(filtered.to_dict("records"), days=7)
     with st.expander("See the illustrative 7-day baseline"):
@@ -122,13 +252,21 @@ def render_sell_store_tab(mandi: pd.DataFrame) -> None:
         return
     crop = st.selectbox("Crop", crop_options, key="sell_crop")
     current = latest_price(mandi[mandi["crop"] == crop].to_dict("records"))
-    quantity = st.number_input("Quantity (quintals)", min_value=0.1, max_value=100000.0, value=20.0, step=1.0)
+    quantity_unit = st.selectbox("Weight unit", WEIGHT_UNITS, index=1)
+    quantity = st.number_input(
+        f"Quantity ({quantity_unit.lower()})",
+        min_value=0.1,
+        max_value=100000.0,
+        value=20.0,
+        step=1.0,
+    )
     days = st.slider("Storage period (days)", 1, 90, 20)
     future_price = st.number_input("Your possible future price (₹/quintal)", min_value=0.0, value=float(round(current * 1.05, 2)), step=25.0)
     storage_cost = st.number_input("Storage cost (₹/quintal/day)", min_value=0.0, value=0.5, step=0.1)
     loss_pct = st.slider("Estimated quality/weight loss (%)", 0, 30, 3)
+    quantity_quintals = convert_weight(quantity, quantity_unit, "Quintal")
     result = compare_sell_or_store(
-        quantity_quintals=quantity,
+        quantity_quintals=quantity_quintals,
         current_price=current,
         future_price=future_price,
         storage_days=days,

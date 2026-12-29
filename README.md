@@ -10,8 +10,10 @@ This app is an offline prototype. **Every price, yield, cost, storage facility, 
 
 - Farm profile and transparent rule-based crop-fit ranking (soil, season, water assumption).
 - Gross-margin simulator with visible assumptions and editable price/yield scenario.
+- Farm area entry in hectares, acres, Bigha or Biswa; Bigha/Biswa require a verified district- and village-specific conversion and source.
+- Standard crop yield assumptions in metric tonnes per hectare, with kilogram, quintal and metric-tonne display options and ₹/quintal pricing.
 - Sample mandi-price history and a deliberately simple recent-mean baseline (not an AI prediction).
-- Sell-now vs. store comparison with user-controlled future price, storage costs and estimated loss.
+- Sell-now vs. store comparison with kilogram, quintal or metric-tonne quantity entry, ₹/quintal prices, storage costs and estimated loss.
 - Searchable illustrative warehouse directory; no availability verification or booking.
 - Conservative crop-symptom observation guidance with an expert-referral safety notice.
 - Scheme/insurance placeholders with no fabricated program eligibility.
@@ -68,6 +70,8 @@ Then open `http://localhost:8501`.
 ## Data provenance and limitations
 
 Files under `data/sample/` were authored solely to make the demonstration interactive; they are not sourced from a market, government agency, provider or farmer record. Dates and prices are synthetic. The crop catalog contains rough sample assumptions and no location-specific calibration. The forecast repeats an average and has no predictive validation. Replace these files only with appropriately licensed, verified, current sources and expose provenance/update time before any real-world use.
+
+Crop catalog yields use metric tonnes per hectare; crop farmgate prices and mandi observations use Indian rupees per quintal. Weight conversion uses 100 kilograms per quintal and 1,000 kilograms per metric tonne. Hectares and acres use a fixed standard conversion. Bigha and Biswa sizes are not assumed: users must provide and confirm a source-backed hectares-per-unit factor for the entered district and village before those values are converted.
 
 ## Project layout
 

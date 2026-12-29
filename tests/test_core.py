@@ -7,6 +7,7 @@ from krishimitra.modules.mandi import build_demo_forecast, latest_price
 from krishimitra.modules.machinery import filter_machinery
 from krishimitra.modules.sell_or_store import compare_sell_or_store
 from krishimitra.modules.storage import search_storage
+from krishimitra.modules.units import LocalAreaConversion, area_to_hectares, convert_weight
 
 
 class CoreLogicTests(unittest.TestCase):
@@ -20,12 +21,61 @@ class CoreLogicTests(unittest.TestCase):
         self.assertEqual(result[0]["score"], 3)
 
     def test_profit_formula_and_input_validation(self):
-        crop = {"expected_yield_t_ha": 2, "cost_per_ha": 1000, "price_per_tonne": 500}
+        crop = {
+            "expected_yield_metric_tonnes_per_hectare": 2,
+            "cost_per_ha": 1000,
+            "price_inr_per_quintal": 50,
+        }
         estimate = estimate_profit(crop, area_ha=2, yield_factor=0.5)
+        self.assertEqual(estimate["production_metric_tonnes"], 2)
+        self.assertEqual(estimate["production_quintals"], 20)
         self.assertEqual(estimate["revenue"], 1000)
         self.assertEqual(estimate["gross_margin"], -1000)
         with self.assertRaises(ValueError):
             estimate_profit(crop, area_ha=0)
+
+    def test_land_area_conversion_requires_verified_local_factor(self):
+        self.assertAlmostEqual(area_to_hectares(2, "Acre"), 0.80937128448)
+        with self.assertRaisesRegex(ValueError, "verified locality-specific"):
+            area_to_hectares(2, "Bigha")
+        unverified = LocalAreaConversion(
+            unit="Biswa",
+            district="Sehore",
+            village="Example village",
+            hectares_per_unit=0.01,
+            source="Local record",
+            verified=False,
+        )
+        with self.assertRaisesRegex(ValueError, "must be verified"):
+            area_to_hectares(10, "Biswa", local_conversion=unverified)
+        verified = LocalAreaConversion(
+            unit="Bigha",
+            district="Sehore",
+            village="Example village",
+            hectares_per_unit=0.2,
+            source="Local land record",
+            verified=True,
+        )
+        self.assertEqual(area_to_hectares(5, "Bigha", local_conversion=verified), 1.0)
+        with self.assertRaisesRegex(ValueError, "must be for Biswa"):
+            area_to_hectares(5, "Biswa", local_conversion=verified)
+        verified_biswa = LocalAreaConversion(
+            unit="Biswa",
+            district="Sehore",
+            village="Example village",
+            hectares_per_unit=0.01,
+            source="Local land record",
+            verified=True,
+        )
+        self.assertEqual(
+            area_to_hectares(100, "Biswa", local_conversion=verified_biswa),
+            1.0,
+        )
+
+    def test_weight_conversions_use_standard_metric_relationships(self):
+        self.assertEqual(convert_weight(1, "Metric Tonne", "Quintal"), 10)
+        self.assertEqual(convert_weight(250, "Kilogram", "Quintal"), 2.5)
+        self.assertEqual(convert_weight(3, "Quintal", "Kilogram"), 300)
 
     def test_forecast_uses_recent_mean_and_latest_price(self):
         observations = [
