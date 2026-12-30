@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
@@ -15,16 +16,18 @@ from krishimitra.modules.agronomy import (
 from krishimitra.modules.crop_recommendation import estimate_profit, recommend_crops
 from krishimitra.modules.crop_health import get_guidance
 from krishimitra.modules.finance import summarize_finances
-from krishimitra.modules.mandi import build_demo_forecast, latest_price
+from krishimitra.modules.mandi import latest_price
 from krishimitra.modules.market_service import (
     MarketCacheError,
     MarketSettings,
+    compare_mandi_price_with_msp,
     get_market_snapshot,
     latest_market_quote,
     load_market_config,
+    refresh_market_prices,
 )
 from krishimitra.modules.market_normalizer import canonical_crop
-from krishimitra.modules.msp import get_msp_reference, load_msp_records
+from krishimitra.modules.msp import load_msp_records
 from krishimitra.modules.machinery import filter_machinery
 from krishimitra.modules.regional import (
     HINDI_AGRICULTURAL_TERMS,
@@ -94,13 +97,56 @@ def _empty_market_snapshot(message: str) -> dict:
         "records": [],
         "source": None,
         "fetched_at": None,
-        "status": "error",
-        "freshness": "unavailable",
+        "status": "UNAVAILABLE",
+        "freshness": "UNAVAILABLE",
         "stale": False,
         "error": message,
         "cache_ttl_seconds": 0,
         "stale_threshold_hours": 0,
+        "last_successful_sync_at": None,
+        "last_failed_sync_attempt": None,
     }
+
+
+def _format_market_timestamp(value: str | None) -> str:
+    if not value:
+        return "not recorded"
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return "invalid timestamp"
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=ZoneInfo("UTC"))
+    return parsed.astimezone(ZoneInfo("Asia/Kolkata")).strftime("%d/%m/%Y %H:%M IST")
+
+
+def _market_quotes(records: list[dict], crop: str) -> list[dict]:
+    matches = [
+        row
+        for row in records
+        if canonical_crop(row.get("commodity") or row.get("crop")) == canonical_crop(crop)
+    ]
+    market_keys = sorted(
+        {(row["district"], row["market"]) for row in matches},
+        key=lambda item: (item[0].casefold(), item[1].casefold()),
+    )
+    return [
+        latest_market_quote(matches, crop, district=district, market=market)
+        for district, market in market_keys
+    ]
+
+
+def _msp_references_for_crop(crop: str, msp_records: list[dict]) -> list[dict]:
+    canonical = canonical_crop(crop)
+    return [
+        row
+        for row in msp_records
+        if canonical_crop(row.get("crop")) == canonical
+        or any(
+            canonical_crop(alias) == canonical
+            for alias in str(row.get("aliases", "")).split("|")
+        )
+    ]
 
 
 def money(value: float) -> str:
@@ -386,16 +432,64 @@ def render_crop_tab(crops: pd.DataFrame) -> None:
 
 
 def _render_msp_reference(crop: str, msp_records: list[dict]) -> None:
-    reference = get_msp_reference(crop, msp_records)
-    if reference is None:
+    references = _msp_references_for_crop(crop, msp_records)
+    if not references:
         if canonical_crop(crop) == "Garlic":
             st.caption("No verified garlic MSP reference is configured; no MSP value is inferred.")
         return
+    for reference in references:
+        st.caption(
+            f"Announced government MSP reference: "
+            f"{money(reference['value_inr_per_quintal'])}/quintal · "
+            f"{reference['season']} {reference['marketing_year']} · "
+            f"notification {format_indian_date(reference['notification_date'])} · "
+            f"[PIB source]({reference['source_url']}). "
+            "This does not guarantee procurement or establish that the reference matches this arrival."
+        )
+
+
+def _render_msp_comparison(
+    crop: str,
+    modal_price: float,
+    msp_records: list[dict],
+    *,
+    key: str,
+) -> None:
+    references = _msp_references_for_crop(crop, msp_records)
+    if not references:
+        return
+    labels = {
+        f"{row['season']} {row['marketing_year']} — {money(row['value_inr_per_quintal'])}/quintal": row
+        for row in references
+    }
+    selected = st.selectbox(
+        "Compare with announced MSP reference",
+        ["No comparison selected", *labels],
+        key=key,
+        help="Select the crop season and marketing year you intend to compare; MSP procurement is not guaranteed.",
+    )
+    if selected == "No comparison selected":
+        return
+    reference = labels[selected]
+    comparison = compare_mandi_price_with_msp(
+        crop,
+        modal_price,
+        season=reference["season"],
+        marketing_year=reference["marketing_year"],
+        msp_records=msp_records,
+    )
+    if comparison is None:
+        st.caption("No verified MSP reference is available for that crop season and marketing year.")
+        return
+    left, right = st.columns(2)
+    left.metric(
+        "Modal price minus announced MSP (₹/quintal)",
+        money(comparison["difference_inr_per_quintal"]),
+    )
+    right.metric("Difference from announced MSP", f"{comparison['difference_percentage']:.1f}%")
     st.caption(
-        f"Official MSP reference: {money(reference['value_inr_per_quintal'])}/quintal · "
-        f"{reference['season']} {reference['marketing_year']} · "
-        f"notification {format_indian_date(reference['notification_date'])} · "
-        f"[PIB source]({reference['source_url']})"
+        f"Compared with {reference['season']} {reference['marketing_year']} announced MSP. "
+        "This is a price comparison only; it does not imply government procurement."
     )
 
 
@@ -426,30 +520,42 @@ def render_profit_tab(
         f"Catalog yield: {displayed_yield:g} {yield_unit.lower()}/hectare "
         f"(stored and calculated as {yield_metric_tonnes_per_ha:g} metric tonnes/hectare)."
     )
-    quote = latest_market_quote(market_snapshot["records"], chosen)
-    if quote:
+    quotes = [row for row in _market_quotes(market_snapshot["records"], chosen) if row]
+    quote = None
+    if quotes:
+        quote_labels = {
+            f"{row['market']} — {row['district']} · {format_indian_date(row['arrival_date'])}": row
+            for row in quotes
+        }
+        selected_quote = st.selectbox(
+            "Market quote",
+            list(quote_labels),
+            key="profit_market_quote",
+        )
+        quote = quote_labels[selected_quote]
         use_market_quote = st.radio(
             "Price basis",
-            ["Latest official mandi modal price", "Manual price scenario"],
+            ["Dharun mandi modal price", "Farmer-provided manual price scenario"],
             horizontal=True,
             key="profit_price_basis",
         )
     else:
-        use_market_quote = "Manual price scenario"
-    if quote and use_market_quote == "Latest official mandi modal price":
+        use_market_quote = "Farmer-provided manual price scenario"
+    if quote and use_market_quote == "Dharun mandi modal price":
         price = float(quote["modal_price_inr_per_quintal"])
-        st.metric("Latest official market modal price (₹/quintal)", money(price))
+        st.metric("Dharun mandi modal price (₹/quintal)", money(price))
         st.caption(
             f"{quote['market']}, {quote['district']} · "
-            f"{format_indian_date(quote['date'])} · {quote['source']}"
+            f"arrival {format_indian_date(quote['arrival_date'])} · "
+            f"fetched {_format_market_timestamp(quote['fetched_at'])} · {quote['source']}"
         )
     else:
         price = st.number_input(
-            "Manual expected farmgate price (₹/quintal)",
+            "Farmer-provided expected farmgate price (₹/quintal)",
             min_value=0.0,
             value=float(crop["price_inr_per_quintal"]),
             step=100.0,
-            help="The catalog starting value is illustrative; replace it with a local quote.",
+            help="This is a farmer-entered scenario, not a live API price. The starting catalog value is illustrative.",
         )
     _render_msp_reference(chosen, msp_records)
     estimate = estimate_profit(
@@ -495,108 +601,178 @@ def render_mandi_tab(
     market_snapshot: dict,
     mandi_demo: pd.DataFrame,
     msp_records: list[dict],
-) -> None:
-    st.subheader("Official mandi market observations")
-    records = market_snapshot["records"]
-    if market_snapshot.get("source"):
-        fetched = market_snapshot.get("fetched_at")
-        fetched_label = (
-            datetime.fromisoformat(fetched.replace("Z", "+00:00")).strftime(
-                "%d/%m/%Y %H:%M UTC"
+    settings: MarketSettings,
+    market_config: dict,
+) -> dict:
+    st.subheader("Dharun India mandi market observations")
+    if st.button("🔄 Refresh Prices Now", key="refresh_dharun_market_prices"):
+        try:
+            with st.spinner("Fetching the latest available records from Dharun India API…"):
+                market_snapshot = refresh_market_prices(settings)
+        except (MarketCacheError, OSError, ValueError) as error:
+            market_snapshot = {**market_snapshot, "error": str(error)}
+        sync_result = market_snapshot.get("sync_result", {})
+        if market_snapshot.get("error"):
+            st.error(
+                "Market refresh failed; previously stored records were retained. "
+                + market_snapshot["error"]
             )
-            if fetched
-            else "unknown"
-        )
-        st.caption(
-            f"Source: {market_snapshot['source']} · fetched {fetched_label} · "
-            f"cache TTL {market_snapshot['cache_ttl_seconds']} seconds · "
-            "prices shown as ₹/quintal"
-        )
+        else:
+            st.success(
+                f"Refresh completed: {sync_result.get('new_or_updated_count', 0)} "
+                "new or updated records; "
+                f"{sync_result.get('total_stored_count', len(market_snapshot['records']))} "
+                "validated records stored."
+            )
+
+    records = market_snapshot["records"]
+    st.caption(
+        f"Provider: Dharun India API · fetch time: "
+        f"{_format_market_timestamp(market_snapshot.get('fetched_at'))} · "
+        f"last successful sync: "
+        f"{_format_market_timestamp(market_snapshot.get('last_successful_sync_at'))} · "
+        f"cache TTL: {market_snapshot['cache_ttl_seconds']} seconds · prices: ₹/quintal"
+    )
+    provider_meta = market_snapshot.get("source_metadata", {}).get(
+        "commodity_response", {}
+    )
+    source_info = provider_meta.get("source", {}) if isinstance(provider_meta, dict) else {}
+    if isinstance(source_info, dict) and source_info.get("attribution"):
+        st.caption(f"Upstream attribution: {source_info['attribution']}")
+    status_column, report_column = st.columns(2)
+    status_column.metric("Data freshness", market_snapshot["status"])
+    report_column.metric(
+        "Latest mandi arrival/report date",
+        format_indian_date(market_snapshot["latest_observation_date"])
+        if market_snapshot.get("latest_observation_date")
+        else "Unavailable",
+    )
     if market_snapshot.get("stale"):
         st.warning(
-            f"Market data or its latest observation is stale (threshold: "
-            f"{market_snapshot['stale_threshold_hours']:g} hours)."
+            "The latest API-reported mandi date is stale "
+            f"(threshold: {market_snapshot['stale_threshold_hours']:g} hours)."
         )
     if market_snapshot.get("error"):
         st.warning(market_snapshot["error"])
 
-    if records:
-        crops = sorted({row["crop"] for row in records})
-        crop = st.selectbox("Commodity", crops, key="mandi_official_crop")
-        districts = sorted(
-            {row["district"] for row in records if row["crop"] == crop}
+    state = st.selectbox("State", [market_config["state"]], key="mandi_state")
+    district_options = ["All districts", *sorted(set(market_config["districts"]))]
+    crop_options = [
+        "All crops",
+        *[item["name"] for item in market_config["commodities"]],
+    ]
+    filter_columns = st.columns(4)
+    district = filter_columns[0].selectbox(
+        "District", district_options, key="mandi_district"
+    )
+    crop = filter_columns[1].selectbox("Crop", crop_options, key="mandi_crop")
+    matching = [
+        row
+        for row in records
+        if row["state"] == state
+        and (district == "All districts" or row["district"] == district)
+        and (crop == "All crops" or row["crop"] == crop)
+    ]
+    market_options = [
+        "All markets",
+        *sorted({row["market"] for row in matching}, key=str.casefold),
+    ]
+    market = filter_columns[2].selectbox("Market", market_options, key="mandi_market")
+    matching = [
+        row for row in matching if market == "All markets" or row["market"] == market
+    ]
+    date_options = [
+        "All dates",
+        *sorted({row["arrival_date"] for row in matching}, reverse=True),
+    ]
+    report_date = filter_columns[3].selectbox(
+        "Arrival/report date",
+        date_options,
+        key="mandi_report_date",
+        format_func=lambda value: (
+            format_indian_date(value) if value != "All dates" else value
+        ),
+    )
+    filtered = [
+        row
+        for row in matching
+        if report_date == "All dates" or row["arrival_date"] == report_date
+    ]
+
+    if filtered:
+        latest = max(filtered, key=lambda row: (row["arrival_date"], row["fetched_at"]))
+        metric_columns = st.columns(3)
+        metric_columns[0].metric(
+            "Minimum price (₹/quintal)",
+            money(latest["min_price_inr_per_quintal"])
+            if latest["min_price_inr_per_quintal"] is not None
+            else "Not reported",
         )
-        district = st.selectbox("District", districts, key="mandi_official_district")
-        filtered = [
-            row
-            for row in records
-            if row["crop"] == crop and row["district"] == district
-        ]
-        markets = sorted({row["market"] for row in filtered})
-        market = st.selectbox("Market", markets, key="mandi_official_market")
-        filtered = [row for row in filtered if row["market"] == market]
-        series_names = sorted(
-            {
-                f"{row.get('variety') or 'All varieties'} / {row.get('grade') or 'All grades'}"
-                for row in filtered
-            }
+        metric_columns[1].metric(
+            "Maximum price (₹/quintal)",
+            money(latest["max_price_inr_per_quintal"])
+            if latest["max_price_inr_per_quintal"] is not None
+            else "Not reported",
         )
-        selected_series = st.selectbox(
-            "Variety / grade",
-            series_names,
-            key="mandi_official_series",
-        )
-        selected_variety, selected_grade = selected_series.split(" / ", 1)
-        filtered = [
-            row
-            for row in filtered
-            if (row.get("variety") or "All varieties") == selected_variety
-            and (row.get("grade") or "All grades") == selected_grade
-        ]
-        latest = max(filtered, key=lambda row: row["date"])
-        st.metric(
-            "Latest official modal price (₹/quintal)",
+        metric_columns[2].metric(
+            "Modal price (₹/quintal)",
             money(latest["modal_price_inr_per_quintal"]),
         )
         st.caption(
-            f"{latest['market']}, {latest['district']} · "
-            f"{format_indian_date(latest['date'])} · {latest['source']}"
+            f"{latest['commodity']} · {latest['market']}, {latest['district']} · "
+            f"arrival/report date {format_indian_date(latest['arrival_date'])} · "
+            f"fetched {_format_market_timestamp(latest['fetched_at'])} · {latest['source']}"
         )
-        _render_msp_reference(crop, msp_records)
-        history = pd.DataFrame(filtered).sort_values("date")
-        history["date"] = pd.to_datetime(history["date"])
+        if crop != "All crops":
+            _render_msp_reference(crop, msp_records)
+            _render_msp_comparison(
+                crop,
+                latest["modal_price_inr_per_quintal"],
+                msp_records,
+                key="mandi_msp_reference",
+            )
+        history = pd.DataFrame(filtered).sort_values("arrival_date")
+        history["arrival_date"] = pd.to_datetime(history["arrival_date"])
         st.line_chart(
-            history.set_index("date")["modal_price_inr_per_quintal"],
+            history.set_index("arrival_date")["modal_price_inr_per_quintal"],
             y_label="₹ / quintal",
-            alt=f"Official provider modal prices for {crop} at {market}",
+            alt="Dharun API mandi modal prices for the selected filters",
         )
         table = history[
             [
-                "date",
+                "arrival_date",
                 "min_price_inr_per_quintal",
                 "modal_price_inr_per_quintal",
                 "max_price_inr_per_quintal",
-                "price_unit",
+                "market",
+                "commodity",
+                "source",
             ]
         ].copy()
-        table["date"] = table["date"].map(format_indian_date)
+        table["arrival_date"] = table["arrival_date"].map(format_indian_date)
         st.dataframe(
             display_indian_dataframe(table),
             width="stretch",
             hide_index=True,
-            alt=f"Provider-sourced {crop} prices for {market}",
+            alt="Dharun API reported mandi prices for the selected filters",
         )
-        if market_snapshot.get("stats"):
-            stats = market_snapshot["stats"]
+        if market_snapshot.get("stats") or market_snapshot.get("sync_result"):
+            stats = market_snapshot.get("sync_result") or market_snapshot.get("stats", {})
             st.caption(
-                f"Refresh normalization: {stats['valid_count']} accepted, "
-                f"{stats['duplicate_count']} duplicates removed, "
-                f"{stats['invalid_count']} invalid/out-of-scope rows skipped."
+                f"Last refresh normalization: {stats.get('valid_count', 0)} accepted, "
+                f"{stats.get('duplicate_count', 0)} duplicates removed, "
+                f"{stats.get('invalid_count', 0)} invalid/out-of-scope rows skipped."
             )
     else:
+        available = market_snapshot.get("available_commodities", [])
+        if available:
+            st.caption(
+                "Commodity names currently reported by Dharun for this state: "
+                + ", ".join(available)
+            )
         st.info(
-            market_snapshot.get("error")
-            or "No official market observations are cached. Configure a provider key and refresh."
+            "No stored Dharun records match these filters. No demo price or substitute market "
+            "record is used; try another date or refresh later."
         )
 
     if st.checkbox(
@@ -605,6 +781,7 @@ def render_mandi_tab(
         key="show_demo_mandi_history",
     ):
         st.subheader("Illustrative demo history — not market data")
+        st.metric("Demo data status", "DEMO")
         if mandi_demo.empty:
             st.info("No demo history is available.")
         else:
@@ -624,20 +801,11 @@ def render_mandi_tab(
                 y_label="₹ / quintal",
                 alt=f"Illustrative demo prices for {demo_crop}",
             )
-            forecast = build_demo_forecast(demo_filtered.to_dict("records"), days=7)
-            with st.expander("Illustrative baseline (not a forecast)"):
-                forecast_table = pd.DataFrame(forecast)
-                forecast_table["date"] = forecast_table["date"].map(format_indian_date)
-                st.dataframe(
-                    display_indian_dataframe(forecast_table),
-                    width="stretch",
-                    hide_index=True,
-                    alt="Illustrative recent-mean baseline prices by date",
-                )
-                st.caption(
-                    "Repeats the recent seven-observation mean; it has no predictive validation."
-                )
-            st.caption("These sample observations are fabricated for demonstration.")
+            st.caption(
+                "These sample observations are fabricated for demonstration and are never "
+                "combined with provider data or used as a forecast."
+            )
+    return market_snapshot
 
 
 def render_sell_store_tab(
@@ -647,40 +815,77 @@ def render_sell_store_tab(
 ) -> None:
     st.subheader("Sell now or store?")
     records = market_snapshot["records"]
-    crop_options = sorted({row["crop"] for row in records})
-    if not crop_options:
-        crop_options = [item["name"] for item in market_config["commodities"]]
+    crop_options = sorted(
+        {
+            item["name"] for item in market_config["commodities"]
+        }
+        | {row["crop"] for row in records}
+    )
     crop = st.selectbox("Crop", crop_options, key="sell_crop")
-    quote = latest_market_quote(records, crop)
-    if quote:
+    quotes = [row for row in _market_quotes(records, crop) if row]
+    quote = None
+    if quotes:
+        quote_labels = {
+            f"{row['market']} — {row['district']} · {format_indian_date(row['arrival_date'])}": row
+            for row in quotes
+        }
+        selected_quote = st.selectbox(
+            "Market",
+            list(quote_labels),
+            key="sell_market_quote",
+        )
+        quote = quote_labels[selected_quote]
         price_basis = st.radio(
             "Current price basis",
-            ["Latest official mandi modal price", "Manual quote"],
+            ["Dharun mandi modal price", "Farmer-provided local quote"],
             horizontal=True,
             key="sell_price_basis",
         )
     else:
-        price_basis = "Manual quote"
+        price_basis = "Farmer-provided local quote"
         st.info(
-            "No official quote is available for this crop. Enter a current local quote; "
+            "No Dharun record is available for this crop. Enter a farmer-provided local quote; "
             "no demo price is substituted."
         )
-    if quote and price_basis == "Latest official mandi modal price":
+    if quote and price_basis == "Dharun mandi modal price":
         current = float(quote["modal_price_inr_per_quintal"])
-        st.metric("Current official modal price (₹/quintal)", money(current))
+        st.metric("Dharun mandi modal price (₹/quintal)", money(current))
         st.caption(
             f"{quote['market']}, {quote['district']} · "
-            f"{format_indian_date(quote['date'])} · {quote['source']}"
+            f"arrival {format_indian_date(quote['arrival_date'])} · "
+            f"fetched {_format_market_timestamp(quote['fetched_at'])} · {quote['source']}"
         )
     else:
         current = st.number_input(
-            "Current local quote (₹/quintal)",
+            "Farmer-provided current local quote (₹/quintal)",
             min_value=0.0,
             value=0.0,
             step=25.0,
-            help="Enter the price you have checked locally; zero means no quote entered.",
+            help="Enter a local quote you checked. This value is not supplied by the API.",
         )
+    if current <= 0:
+        st.info("Enter a positive current price before calculating a sell-or-store scenario.")
+        return
     _render_msp_reference(crop, msp_records)
+    _render_msp_comparison(
+        crop,
+        current,
+        msp_records,
+        key="sell_msp_reference",
+    )
+    history = [
+        row
+        for row in records
+        if canonical_crop(row.get("commodity") or row.get("crop")) == canonical_crop(crop)
+    ]
+    if history:
+        history_frame = pd.DataFrame(history).sort_values("arrival_date")
+        history_frame["arrival_date"] = pd.to_datetime(history_frame["arrival_date"])
+        st.line_chart(
+            history_frame.set_index("arrival_date")["modal_price_inr_per_quintal"],
+            y_label="₹ / quintal",
+            alt=f"Stored Dharun mandi history for {crop}",
+        )
     quantity_unit = st.selectbox("Weight unit", WEIGHT_UNITS, index=1)
     quantity = st.number_input(
         f"Quantity ({quantity_unit.lower()})",
@@ -691,12 +896,22 @@ def render_sell_store_tab(
     )
     days = st.slider("Storage period (days)", 1, 90, 20)
     future_price = st.number_input(
-        "Your possible future price (₹/quintal)",
+        "Farmer-entered expected future price scenario (₹/quintal)",
         min_value=0.0,
-        value=float(round(current * 1.05, 2)),
+        value=0.0,
         step=25.0,
+        help="This is an assumption you enter, not a forecast or provider estimate.",
     )
     storage_cost = st.number_input("Storage cost (₹/quintal/day)", min_value=0.0, value=0.5, step=0.1)
+    sell_transport = st.number_input(
+        "Transport cost to sell now (₹/quintal)", min_value=0.0, value=0.0, step=5.0
+    )
+    store_transport = st.number_input(
+        "Transport cost after storage (₹/quintal)", min_value=0.0, value=0.0, step=5.0
+    )
+    handling_cost = st.number_input(
+        "Handling cost (₹/quintal)", min_value=0.0, value=0.0, step=5.0
+    )
     loss_pct = st.slider("Estimated quality/weight loss (%)", 0, 30, 3)
     quantity_quintals = convert_weight(quantity, quantity_unit, "Quintal")
     result = compare_sell_or_store(
@@ -706,14 +921,18 @@ def render_sell_store_tab(
         storage_days=days,
         storage_cost_per_quintal_day=storage_cost,
         loss_fraction=loss_pct / 100,
+        sell_transport_cost_per_quintal=sell_transport,
+        store_transport_cost_per_quintal=store_transport,
+        handling_cost_per_quintal=handling_cost,
     )
-    left, right = st.columns(2)
-    left.metric("Sell now (gross)", money(result["sell_now"]))
-    right.metric("Store scenario (net)", money(result["store_net"]))
+    left, middle, right = st.columns(3)
+    left.metric("Sell now (gross)", money(result["sell_now_gross"]))
+    middle.metric("Net selling value", money(result["sell_now"]))
+    right.metric("Storage scenario (net)", money(result["store_net"]))
     st.info(f"On these assumptions: **{result['recommendation']}** (difference {money(abs(result['difference']))}).")
     st.caption(
-        "Scenario comparison only; prices are not forecasts and exclude transport, handling, "
-        "financing, price risk and actual facility charges."
+        "Scenario comparison only. Future price, storage, transport, handling and loss are "
+        "user-entered assumptions, not forecasts or guaranteed outcomes."
     )
 
 
@@ -1053,34 +1272,15 @@ def main() -> None:
         settings = _market_settings()
     except ValueError as error:
         st.sidebar.error(f"Invalid market configuration: {error}")
-        settings = MarketSettings.from_sources(
-            environment={"MARKET_DATA_PROVIDER": "offline"}
-        )
+        settings = MarketSettings.from_sources(environment={})
     market_config = load_market_config()
-    with st.sidebar:
-        st.subheader("Official market data")
-        refresh_market_data = st.button(
-            "Refresh official market prices",
-            help="Fetch provider data now; a failed sync keeps the last successful dataset.",
-        )
     try:
         market_snapshot = get_market_snapshot(
             settings,
-            force_refresh=refresh_market_data,
+            auto_refresh=False,
         )
     except (MarketCacheError, OSError, ValueError) as error:
         market_snapshot = _empty_market_snapshot(str(error))
-    if market_snapshot.get("source"):
-        status_label = (
-            f"{market_snapshot['source']} · {market_snapshot['freshness']} cache"
-        )
-        st.sidebar.caption(status_label)
-    if market_snapshot.get("error"):
-        st.sidebar.warning(market_snapshot["error"])
-    elif market_snapshot.get("source"):
-        st.sidebar.success(
-            f"{len(market_snapshot['records'])} normalized official observations available."
-        )
     msp_records = load_msp_records()
     crop_data = read_csv("crop_catalog.csv").merge(
         read_csv("agronomy_profiles.csv"),
@@ -1096,12 +1296,29 @@ def main() -> None:
         "Storage", "Crop health", "Schemes", "Machinery", "Finance",
         "Units & regional",
     ])
+    with tabs[2]:
+        market_snapshot = render_mandi_tab(
+            market_snapshot,
+            mandi_data,
+            msp_records,
+            settings,
+            market_config,
+        )
+    with st.sidebar:
+        st.subheader("Market data")
+        st.caption(f"Dharun India API · {market_snapshot['freshness']}")
+        if market_snapshot.get("error"):
+            st.caption("Refresh issue; see the Mandi prices tab for details.")
+        elif market_snapshot.get("records"):
+            st.success(
+                f"{len(market_snapshot['records'])} validated Dharun records available."
+            )
+        else:
+            st.caption("No validated Dharun mandi records are currently stored.")
     with tabs[0]:
         render_crop_tab(crop_data)
     with tabs[1]:
         render_profit_tab(crop_data, market_snapshot, msp_records)
-    with tabs[2]:
-        render_mandi_tab(market_snapshot, mandi_data, msp_records)
     with tabs[3]:
         render_sell_store_tab(market_snapshot, market_config, msp_records)
     with tabs[4]:

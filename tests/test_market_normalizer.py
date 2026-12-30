@@ -79,6 +79,8 @@ def test_aliases_and_configured_district_scope_are_explicit():
     assert canonical_crop("Gehu") == "Wheat"
     assert canonical_crop("CHANA") == "Gram"
     assert canonical_crop("सोयाबीन") == "Soybean"
+    assert canonical_crop("Lahsun") == "Garlic"
+    assert canonical_crop("लहसुन") == "Garlic"
     assert canonical_district("indore", ["Indore", "Dewas"]) == "Indore"
     assert canonical_district("Ujjain", ["Indore", "Dewas"]) is None
 
@@ -103,3 +105,41 @@ def test_arrivals_are_retained_only_with_an_explicit_unit():
     assert "arrival_quantity" not in normalized[0]
     assert normalized[1]["arrival_quantity"] == 12.5
     assert normalized[1]["arrival_unit"] == "tonne"
+
+
+def test_dharun_fields_keep_state_source_metadata_and_distinct_grades():
+    rows = [
+        {
+            "state": "Madhya Pradesh",
+            "district": "Indore",
+            "market": "Market returned by API",
+            "commodity": "Soyabean",
+            "variety": "Yellow",
+            "grade": grade,
+            "date": "2026-12-30",
+            "min_price": "5,600",
+            "max_price": 5800,
+            "modal_price": 5700,
+        }
+        for grade in ("FAQ", "Other")
+    ]
+    metadata = {"source": {"name": "AGMARKNET source", "url": "https://example.test"}}
+    normalized, stats = normalize_market_records(
+        rows,
+        source="Dharun India API",
+        fetched_at="2026-12-30T12:00:00Z",
+        allowed_districts=["Indore", "Ujjain", "Dewas"],
+        allowed_commodities=["Soybean", "Wheat", "Gram", "Garlic"],
+        default_price_unit="INR/quintal",
+        expected_state="Madhya Pradesh",
+        source_metadata=metadata,
+    )
+    assert len(normalized) == 2
+    assert {row["grade"] for row in normalized} == {"FAQ", "Other"}
+    assert normalized[0]["state"] == "Madhya Pradesh"
+    assert normalized[0]["arrival_date"] == "2026-12-30"
+    assert normalized[0]["min_price"] == 5600
+    assert normalized[0]["unit"] == "INR/quintal"
+    assert normalized[0]["source_metadata"]["provider_metadata"] == metadata
+    assert normalized[0]["source_values"]["commodity"] == "Soyabean"
+    assert stats["valid_count"] == 2

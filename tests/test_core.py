@@ -10,7 +10,7 @@ from krishimitra.modules.agronomy import (
 )
 from krishimitra.modules.crop_recommendation import estimate_profit, recommend_crops
 from krishimitra.modules.finance import summarize_finances
-from krishimitra.modules.mandi import build_demo_forecast, latest_price
+from krishimitra.modules.mandi import latest_price
 from krishimitra.modules.machinery import filter_machinery
 from krishimitra.modules.regional import (
     empty_mp_district_configuration,
@@ -261,15 +261,12 @@ class CoreLogicTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "district name"):
             set_mp_district_configuration(configuration, " ", [], [])
 
-    def test_forecast_uses_recent_mean_and_latest_price(self):
+    def test_latest_demo_price_uses_the_latest_observation(self):
         observations = [
             {"date": "2025-01-01 00:00:00", "modal_price_inr_per_quintal": 10},
             {"date": "2025-01-08 00:00:00", "modal_price_inr_per_quintal": 20},
         ]
         self.assertEqual(latest_price(observations), 20)
-        forecast = build_demo_forecast(observations, days=2)
-        self.assertEqual(forecast[0]["baseline_price_inr_per_quintal"], 15)
-        self.assertEqual(forecast[1]["date"], "2025-01-10")
 
     def test_sell_store_accounts_for_loss_and_storage_cost(self):
         result = compare_sell_or_store(

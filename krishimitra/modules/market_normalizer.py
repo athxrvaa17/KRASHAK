@@ -3,14 +3,14 @@ from __future__ import annotations
 from datetime import date, datetime
 from math import isfinite
 import re
-from typing import Any
+from typing import Any, Mapping
 
 
 CROP_ALIASES = {
     "Soybean": ("soybean", "soyabean", "सोयाबीन"),
     "Wheat": ("wheat", "gehu", "गेहूं", "गेहूँ"),
     "Gram": ("gram", "chana", "chickpea", "bengal gram", "चना"),
-    "Garlic": ("garlic", "लहसुन"),
+    "Garlic": ("garlic", "lahsun", "लहसुन"),
 }
 
 DISTRICT_ALIASES = {
@@ -69,13 +69,8 @@ def _parse_date(value: Any) -> str:
     return parsed.isoformat()
 
 
-def _price_per_quintal(
-    value: Any,
-    unit: Any,
-    *,
-    allow_zero: bool = False,
-) -> float:
-    amount = float(value)
+def _price_per_quintal(value: Any, unit: Any, *, allow_zero: bool = False) -> float:
+    amount = float(str(value).replace(",", ""))
     if not isfinite(amount) or amount < 0 or (amount == 0 and not allow_zero):
         raise ValueError("Price must be finite and non-negative.")
     normalized_unit = (
@@ -110,6 +105,12 @@ def _price_per_quintal(
     raise ValueError(f"Unsupported market price unit: {unit!s}.")
 
 
+def _optional_price(value: Any, unit: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    return _price_per_quintal(value, unit, allow_zero=True)
+
+
 def normalize_market_records(
     records: list[dict[str, Any]],
     *,
@@ -118,6 +119,8 @@ def normalize_market_records(
     allowed_districts: list[str],
     allowed_commodities: list[str],
     default_price_unit: str | None = None,
+    expected_state: str | None = None,
+    source_metadata: Mapping[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     commodity_names = {
         canonical_crop(name)
@@ -134,89 +137,100 @@ def normalize_market_records(
             continue
         try:
             crop = canonical_crop(row.get("commodity") or row.get("crop"))
-            district = canonical_district(
-                row.get("district"), allowed_districts
-            )
+            district = canonical_district(row.get("district"), allowed_districts)
             market = str(row.get("market") or row.get("market_name") or "").strip()
-            if crop not in commodity_names or district is None or not market:
-                raise ValueError("Record is outside the configured commodity/district scope.")
+            raw_state = str(row.get("state") or expected_state or "").strip()
+            state = expected_state or raw_state
+            if (
+                crop not in commodity_names
+                or district is None
+                or not market
+                or (
+                    expected_state
+                    and (not raw_state or _key(raw_state) != _key(expected_state))
+                )
+            ):
+                raise ValueError("Record is outside the configured state, district, or crop scope.")
 
-            price_unit = row.get("price_unit") or row.get("unit") or default_price_unit
+            price_unit = row.get("unit") or row.get("price_unit") or default_price_unit
             if not price_unit:
                 raise ValueError("Market source did not declare a price unit.")
-            modal = _price_per_quintal(
-                row.get("modal_price") or row.get("modal_price_inr_per_quintal"),
-                price_unit,
-            )
-            minimum = row.get("min_price")
-            maximum = row.get("max_price")
-            minimum = (
-                _price_per_quintal(minimum, price_unit, allow_zero=True)
-                if minimum not in (None, "")
-                else None
-            )
-            maximum = (
-                _price_per_quintal(maximum, price_unit, allow_zero=True)
-                if maximum not in (None, "")
-                else None
-            )
-            if (
-                minimum is not None
-                and (not isfinite(minimum) or minimum < 0 or minimum > modal)
-            ):
-                raise ValueError("Minimum price is invalid or exceeds modal price.")
-            if (
-                maximum is not None
-                and (not isfinite(maximum) or maximum < modal)
-            ):
-                raise ValueError("Maximum price is invalid or below modal price.")
+            modal_value = row.get("modal_price")
+            if modal_value is None:
+                modal_value = row.get("modal_price_inr_per_quintal")
+            modal = _price_per_quintal(modal_value, price_unit)
+            minimum = _optional_price(row.get("min_price"), price_unit)
+            maximum = _optional_price(row.get("max_price"), price_unit)
+            if minimum is not None and minimum > modal:
+                raise ValueError("Minimum price exceeds modal price.")
+            if maximum is not None and maximum < modal:
+                raise ValueError("Maximum price is below modal price.")
 
-            observation_date = _parse_date(row.get("date", row.get("arrival_date")))
+            observation_date = _parse_date(
+                row.get("date") if row.get("date") is not None else row.get("arrival_date")
+            )
             variety = str(row.get("variety") or "").strip()
             grade = str(row.get("grade") or "").strip()
             key = (
-                observation_date,
+                _key(state),
+                _key(district),
+                _key(market),
                 crop,
-                district,
-                market.casefold(),
-                variety.casefold(),
-                grade.casefold(),
+                _key(variety),
+                _key(grade),
+                observation_date,
             )
             if key in seen:
                 duplicate_count += 1
                 continue
             seen.add(key)
+            source_values = dict(row)
             item = {
-                "date": observation_date,
-                "crop": crop,
+                "state": state,
                 "district": district,
                 "market": market,
+                "commodity": crop,
+                "crop": crop,
                 "variety": variety,
                 "grade": grade,
+                "arrival_date": observation_date,
+                "date": observation_date,
+                "min_price": minimum,
+                "max_price": maximum,
+                "modal_price": modal,
                 "min_price_inr_per_quintal": minimum,
                 "max_price_inr_per_quintal": maximum,
                 "modal_price_inr_per_quintal": modal,
+                "unit": "INR/quintal",
                 "price_unit": "INR/quintal",
                 "source": source,
+                "source_metadata": {
+                    "provider_metadata": dict(source_metadata or {}),
+                    "source_values": source_values,
+                },
+                "source_values": source_values,
                 "fetched_at": fetched_at,
             }
             arrival = row.get("arrivals", row.get("arrival_quantity"))
             arrival_unit = row.get("arrival_unit", row.get("quantity_unit"))
             if arrival not in (None, "") and arrival_unit:
-                arrival_value = float(arrival)
-                if isfinite(arrival_value) and arrival_value >= 0:
-                    item["arrival_quantity"] = arrival_value
-                    item["arrival_unit"] = str(arrival_unit).strip()
+                arrival_value = float(str(arrival).replace(",", ""))
+                if not isfinite(arrival_value) or arrival_value < 0:
+                    raise ValueError("Arrival quantity must be finite and non-negative.")
+                item["arrival_quantity"] = arrival_value
+                item["arrival_unit"] = str(arrival_unit).strip()
             normalized.append(item)
         except (TypeError, ValueError, OverflowError):
             invalid_count += 1
 
     normalized.sort(
         key=lambda item: (
-            item["date"],
-            item["crop"],
+            item["arrival_date"],
+            item["commodity"],
             item["district"],
             item["market"].casefold(),
+            item["variety"].casefold(),
+            item["grade"].casefold(),
         )
     )
     return normalized, {

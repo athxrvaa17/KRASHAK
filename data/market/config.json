@@ -12,10 +12,6 @@
         "Soybean",
         "Soyabean",
         "सोयाबीन"
-      ],
-      "provider_terms": [
-        "Soybean",
-        "Soyabean"
       ]
     },
     {
@@ -25,9 +21,6 @@
         "Gehu",
         "गेहूँ",
         "गेहूं"
-      ],
-      "provider_terms": [
-        "Wheat"
       ]
     },
     {
@@ -37,23 +30,16 @@
         "Chana",
         "Chickpea",
         "चना"
-      ],
-      "provider_terms": [
-        "Gram",
-        "Chana",
-        "Bengal Gram"
       ]
     },
     {
       "name": "Garlic",
       "aliases": [
         "Garlic",
+        "Lahsun",
         "लहसुन"
-      ],
-      "provider_terms": [
-        "Garlic"
       ]
     }
   ],
-  "scope_note": "Configured query scope only; provider market names are discovered from returned official records."
+  "scope_note": "Configured crop and district filters only. Dharun commodity names and market names are accepted only when returned by its API; this file does not assert local availability."
 }

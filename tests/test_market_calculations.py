@@ -43,3 +43,21 @@ def test_market_price_normalization_feeds_profit_and_storage_as_per_quintal():
     assert profit["production_quintals"] == 20
     assert profit["revenue"] == 52000
     assert storage["sell_now"] == 26000
+
+
+def test_sell_or_store_includes_transport_handling_and_net_value():
+    result = compare_sell_or_store(
+        quantity_quintals=10,
+        current_price=100,
+        future_price=120,
+        storage_days=5,
+        storage_cost_per_quintal_day=1,
+        loss_fraction=0.1,
+        sell_transport_cost_per_quintal=5,
+        store_transport_cost_per_quintal=3,
+        handling_cost_per_quintal=2,
+    )
+    assert result["sell_now_gross"] == 1000
+    assert result["sell_now"] == 930
+    assert result["stored_quantity_quintals"] == 9
+    assert result["store_net"] == 985

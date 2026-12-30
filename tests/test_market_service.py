@@ -1,233 +1,387 @@
+from __future__ import annotations
+
 from datetime import datetime, timezone
+import csv
 import json
 
-from krishimitra.modules.market_providers import MarketProviderError
+from krishimitra.modules.dharun_mandi_client import DharunAPIError
 from krishimitra.modules.market_service import (
-    MarketCacheError,
     MarketSettings,
+    _SYNC_LOCK,
+    compare_mandi_price_with_msp,
+    get_available_commodities,
+    get_available_markets,
+    get_market_comparison,
+    get_market_history,
     get_market_snapshot,
+    refresh_market_prices,
 )
+from krishimitra.modules.msp import load_msp_records
 
 
 CONFIG = {
     "state": "Madhya Pradesh",
-    "districts": ["Indore"],
-    "commodities": [{"name": "Wheat"}],
+    "districts": ["Indore", "Ujjain", "Dewas"],
+    "commodities": [
+        {"name": "Soybean"},
+        {"name": "Wheat"},
+        {"name": "Gram"},
+        {"name": "Garlic"},
+    ],
+}
+SOURCE = {
+    "name": "Current daily price of various commodities from various markets (Mandi)",
+    "url": "https://www.data.gov.in/resource/example",
 }
 
 
-class FakeProvider:
-    name = "Mock official provider"
-    price_unit = "INR/quintal"
-
-    def __init__(self, rows=None, error=None):
-        self.rows = rows or []
+class FakeClient:
+    def __init__(self, names=None, rows=None, error=None):
+        self.names = names if names is not None else []
+        self.rows = rows if rows is not None else {}
         self.error = error
-        self.calls = 0
+        self.commodity_calls = []
+        self.price_calls = []
 
-    def fetch(self, config):
-        self.calls += 1
-        assert config["state"] == "Madhya Pradesh"
+    def fetch_mandi_commodities(self, *, state):
+        self.commodity_calls.append(state)
         if self.error:
             raise self.error
-        return self.rows
+        return {
+            "data": [{"commodity": name} for name in self.names],
+            "meta": {"source": SOURCE, "retrieved": "2026-12-30T03:57:04Z"},
+        }
+
+    def fetch_mandi_prices(self, **params):
+        self.price_calls.append(params)
+        if self.error:
+            raise self.error
+        return {
+            "data": self.rows.get(params["commodity"], []),
+            "meta": {"source": SOURCE},
+        }
 
 
-def _config_file(tmp_path):
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(CONFIG), encoding="utf-8")
-    return path
+def _paths(tmp_path):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(CONFIG), encoding="utf-8")
+    return config_path, tmp_path / "mandi_prices.csv", tmp_path / "sync_metadata.json"
 
 
-def _settings(**overrides):
-    values = {
-        "MARKET_DATA_PROVIDER": "offline",
-        "MARKET_CACHE_TTL_SECONDS": "300",
-        "MARKET_STALE_THRESHOLD_HOURS": "1",
+def _settings(**values):
+    defaults = {
+        "MARKET_CACHE_TTL": "3600",
+        "MARKET_STALE_THRESHOLD_HOURS": "48",
+        "MARKET_MAX_RETRIES": "0",
     }
-    values.update(overrides)
-    return MarketSettings.from_sources(environment=values)
+    defaults.update(values)
+    return MarketSettings.from_sources(environment=defaults)
 
 
-def test_success_is_persisted_and_ttl_avoids_another_provider_call(tmp_path):
-    provider = FakeProvider(
-        rows=[
-            {
-                "date": "2026-11-14",
-                "commodity": "Wheat",
-                "district": "Indore",
-                "market": "Provider market",
-                "modal_price": 2600,
-            }
-        ]
+def _row(
+    *,
+    commodity="Soyabean",
+    date="2026-12-30",
+    district="Indore",
+    market="Market A",
+    variety="Yellow",
+    grade="FAQ",
+    modal_price=5700,
+):
+    return {
+        "state": "Madhya Pradesh",
+        "district": district,
+        "market": market,
+        "commodity": commodity,
+        "variety": variety,
+        "grade": grade,
+        "date": date,
+        "min_price": modal_price - 100,
+        "max_price": modal_price + 100,
+        "modal_price": modal_price,
+    }
+
+
+def test_refresh_validates_api_names_and_persists_auditable_dharun_rows(tmp_path):
+    config_path, data_path, metadata_path = _paths(tmp_path)
+    client = FakeClient(
+        names=["Soyabean", "Cotton"],
+        rows={"Soyabean": [_row()]},
     )
-    now = datetime(2026, 11, 14, 12, tzinfo=timezone.utc)
-    cache_path = tmp_path / "latest.json"
+    now = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
+    snapshot = refresh_market_prices(
+        _settings(),
+        config_path=config_path,
+        data_path=data_path,
+        metadata_path=metadata_path,
+        now=now,
+        client=client,
+    )
+
+    assert client.commodity_calls == ["Madhya Pradesh"]
+    assert client.price_calls == [
+        {"state": "Madhya Pradesh", "commodity": "Soyabean", "limit": 1000}
+    ]
+    assert snapshot["status"] == "RECENT"
+    assert snapshot["records"][0]["crop"] == "Soybean"
+    assert snapshot["records"][0]["modal_price_inr_per_quintal"] == 5700
+    assert snapshot["records"][0]["source_values"]["commodity"] == "Soyabean"
+    assert snapshot["records"][0]["source_metadata"]["provider_metadata"]["commodity_response"]["source"] == SOURCE
+    assert snapshot["sync_result"]["new_or_updated_count"] == 1
+    with data_path.open(encoding="utf-8", newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert len(rows) == 1
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    assert metadata["source"] == "Dharun India API"
+    assert metadata["last_successful_sync_at"] == "2026-12-30T12:00:00Z"
+
+
+def test_latest_api_commodity_list_is_checked_before_price_calls(tmp_path):
+    config_path, data_path, metadata_path = _paths(tmp_path)
+    client = FakeClient(names=["Cotton", "dried mango"])
+    snapshot = refresh_market_prices(
+        _settings(),
+        config_path=config_path,
+        data_path=data_path,
+        metadata_path=metadata_path,
+        now=datetime(2026, 12, 30, 12, tzinfo=timezone.utc),
+        client=client,
+    )
+    assert client.price_calls == []
+    assert snapshot["status"] == "UNAVAILABLE"
+    assert snapshot["records"] == []
+    assert snapshot["available_commodities"] == ["Cotton", "dried mango"]
+    assert not data_path.exists()
+
+
+def test_empty_success_does_not_overwrite_historical_records(tmp_path):
+    config_path, data_path, metadata_path = _paths(tmp_path)
+    initial = FakeClient(names=["Soyabean"], rows={"Soyabean": [_row(date="2026-12-29")]})
+    first = refresh_market_prices(
+        _settings(),
+        config_path=config_path,
+        data_path=data_path,
+        metadata_path=metadata_path,
+        now=datetime(2026, 12, 29, 12, tzinfo=timezone.utc),
+        client=initial,
+    )
+    second = refresh_market_prices(
+        _settings(),
+        config_path=config_path,
+        data_path=data_path,
+        metadata_path=metadata_path,
+        now=datetime(2026, 12, 30, 12, tzinfo=timezone.utc),
+        client=FakeClient(names=["Cotton"]),
+    )
+    assert second["records"] == first["records"]
+    assert second["sync_result"]["new_or_updated_count"] == 0
+    assert second["fetched_at"] == "2026-12-30T12:00:00Z"
+    assert second["last_successful_sync_at"] == "2026-12-30T12:00:00Z"
+    assert len(get_market_history("Soybean", data_path=data_path, config_path=config_path)) == 1
+
+
+def test_failed_sync_keeps_valid_history_and_records_failure_metadata(tmp_path):
+    config_path, data_path, metadata_path = _paths(tmp_path)
+    original = refresh_market_prices(
+        _settings(),
+        config_path=config_path,
+        data_path=data_path,
+        metadata_path=metadata_path,
+        now=datetime(2026, 12, 29, 12, tzinfo=timezone.utc),
+        client=FakeClient(names=["Soybean"], rows={"Soybean": [_row(date="2026-12-29")]}),
+    )
+    failed = refresh_market_prices(
+        _settings(),
+        config_path=config_path,
+        data_path=data_path,
+        metadata_path=metadata_path,
+        now=datetime(2026, 12, 30, 12, tzinfo=timezone.utc),
+        client=FakeClient(error=DharunAPIError("Dharun rate limit reached (HTTP 429).")),
+    )
+    assert failed["records"] == original["records"]
+    assert failed["error"] == "Dharun rate limit reached (HTTP 429)."
+    assert failed["last_successful_sync_at"] == "2026-12-29T12:00:00Z"
+    assert failed["last_failed_sync_attempt"] == "2026-12-30T12:00:00Z"
+    assert failed["last_failed_error"] == "Dharun rate limit reached (HTTP 429)."
+
+
+def test_snapshot_cache_ttl_prevents_duplicate_automatic_requests(tmp_path):
+    config_path, data_path, metadata_path = _paths(tmp_path)
+    now = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
+    client = FakeClient(names=["Soybean"], rows={"Soybean": [_row()]})
     first = get_market_snapshot(
         _settings(),
-        config_path=_config_file(tmp_path),
-        cache_path=cache_path,
+        config_path=config_path,
+        data_path=data_path,
+        metadata_path=metadata_path,
         now=now,
-        provider=provider,
+        client=client,
     )
     second = get_market_snapshot(
         _settings(),
-        config_path=_config_file(tmp_path),
-        cache_path=cache_path,
-        now=now,
-        provider=provider,
-    )
-    assert first["records"][0]["modal_price_inr_per_quintal"] == 2600
-    assert first["status"] == "success"
-    assert second["records"] == first["records"]
-    assert provider.calls == 1
-    assert cache_path.exists()
-
-
-def test_failed_sync_keeps_last_successful_dataset_and_marks_staleness(tmp_path):
-    cache_path = tmp_path / "latest.json"
-    config_path = _config_file(tmp_path)
-    now = datetime(2026, 11, 14, 12, tzinfo=timezone.utc)
-    good = FakeProvider(
-        rows=[
-            {
-                "date": "2026-11-14",
-                "commodity": "Wheat",
-                "district": "Indore",
-                "market": "Provider market",
-                "modal_price": 2600,
-            }
-        ]
-    )
-    original = get_market_snapshot(
-        _settings(),
         config_path=config_path,
-        cache_path=cache_path,
+        data_path=data_path,
+        metadata_path=metadata_path,
         now=now,
-        provider=good,
+        client=client,
     )
-    failing = FakeProvider(error=MarketProviderError("temporary provider outage"))
-    later = now.replace(hour=14)
-    result = get_market_snapshot(
-        _settings(),
-        config_path=config_path,
-        cache_path=cache_path,
-        now=later,
-        force_refresh=True,
-        provider=failing,
-    )
-    assert result["records"] == original["records"]
-    assert result["source"] == original["source"]
-    assert result["error"] == "temporary provider outage"
-    assert result["stale"] is True
-    assert json.loads(cache_path.read_text(encoding="utf-8"))["records"] == original["records"]
+    assert first["records"] == second["records"]
+    assert len(client.commodity_calls) == 1
 
 
-def test_old_provider_observations_are_stale_even_if_cache_was_just_fetched(tmp_path):
-    provider = FakeProvider(
-        rows=[
-            {
-                "date": "2026-11-12",
-                "commodity": "Wheat",
-                "district": "Indore",
-                "market": "Provider market",
-                "modal_price": 2600,
-            }
-        ]
-    )
-    result = get_market_snapshot(
-        _settings(MARKET_STALE_THRESHOLD_HOURS="24"),
-        config_path=_config_file(tmp_path),
-        cache_path=tmp_path / "latest.json",
-        now=datetime(2026, 11, 14, 12, tzinfo=timezone.utc),
-        provider=provider,
-    )
-    assert result["age_seconds"] == 0
-    assert result["latest_observation_date"] == "2026-11-12"
-    assert result["stale"] is True
-
-
-def test_missing_credentials_report_unavailable_without_network_calls(tmp_path):
-    result = get_market_snapshot(
-        _settings(MARKET_DATA_PROVIDER="auto"),
-        config_path=_config_file(tmp_path),
-        cache_path=tmp_path / "missing.json",
-        now=datetime(2026, 11, 14, 12, tzinfo=timezone.utc),
-    )
-    assert result["status"] == "unavailable"
-    assert result["records"] == []
-    assert "DATA_GOV_IN_API_KEY" in result["error"]
-
-
-def test_invalid_cache_is_reported_instead_of_silently_ignored(tmp_path):
-    cache_path = tmp_path / "latest.json"
-    cache_path.write_text("{invalid", encoding="utf-8")
-    try:
-        get_market_snapshot(
+def test_manual_refresh_always_calls_api_even_with_recent_sync(tmp_path):
+    config_path, data_path, metadata_path = _paths(tmp_path)
+    client = FakeClient(names=["Soybean"], rows={"Soybean": [_row()]})
+    now = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
+    for _ in range(2):
+        refresh_market_prices(
             _settings(),
-            config_path=_config_file(tmp_path),
-            cache_path=cache_path,
-            now=datetime(2026, 11, 14, 12, tzinfo=timezone.utc),
+            config_path=config_path,
+            data_path=data_path,
+            metadata_path=metadata_path,
+            now=now,
+            client=client,
         )
-    except MarketCacheError as error:
-        assert "Could not read cached market data" in str(error)
-    else:
-        raise AssertionError("Invalid cache must be reported.")
+    assert len(client.commodity_calls) == 2
+    assert len(client.price_calls) == 2
 
 
-def test_unusable_provider_rows_do_not_replace_last_success(tmp_path):
-    cache_path = tmp_path / "latest.json"
-    config_path = _config_file(tmp_path)
-    now = datetime(2026, 11, 14, 12, tzinfo=timezone.utc)
-    good = FakeProvider(
-        rows=[
-            {
-                "date": "2026-11-14",
-                "commodity": "Wheat",
-                "district": "Indore",
-                "market": "Provider market",
-                "modal_price": 2600,
-            }
-        ]
-    )
-    original = get_market_snapshot(
+def test_refresh_does_not_start_a_second_sync_while_one_is_running(tmp_path):
+    config_path, data_path, metadata_path = _paths(tmp_path)
+    client = FakeClient(names=["Soybean"], rows={"Soybean": [_row()]})
+    assert _SYNC_LOCK.acquire(blocking=False)
+    try:
+        snapshot = refresh_market_prices(
+            _settings(),
+            config_path=config_path,
+            data_path=data_path,
+            metadata_path=metadata_path,
+            client=client,
+        )
+    finally:
+        _SYNC_LOCK.release()
+    assert snapshot["sync_in_progress"] is True
+    assert "already running" in snapshot["error"]
+    assert client.commodity_calls == []
+
+
+def test_stale_status_uses_mandi_report_date_not_recent_fetch_time(tmp_path):
+    config_path, data_path, metadata_path = _paths(tmp_path)
+    snapshot = refresh_market_prices(
         _settings(),
         config_path=config_path,
-        cache_path=cache_path,
-        now=now,
-        provider=good,
+        data_path=data_path,
+        metadata_path=metadata_path,
+        now=datetime(2026, 12, 30, 12, tzinfo=timezone.utc),
+        client=FakeClient(names=["Soybean"], rows={"Soybean": [_row(date="2026-12-27")]}),
     )
-    invalid = FakeProvider(
-        rows=[
-            {
-                "date": "2026-11-14",
-                "commodity": "Wheat",
-                "district": "Indore",
-                "market": "Provider market",
-                "modal_price": 2600,
-                "price_unit": "INR/kg",
-            }
-        ]
-    )
-    result = get_market_snapshot(
+    assert snapshot["fetched_at"] == "2026-12-30T12:00:00Z"
+    assert snapshot["latest_observation_date"] == "2026-12-27"
+    assert snapshot["status"] == "STALE"
+
+
+def test_corrupt_csv_is_preserved_and_refresh_reports_the_problem(tmp_path):
+    config_path, data_path, metadata_path = _paths(tmp_path)
+    data_path.write_text("corrupted market data", encoding="utf-8")
+    client = FakeClient(names=["Soybean"], rows={"Soybean": [_row()]})
+    result = refresh_market_prices(
         _settings(),
         config_path=config_path,
-        cache_path=cache_path,
-        now=now,
-        force_refresh=True,
-        provider=invalid,
+        data_path=data_path,
+        metadata_path=metadata_path,
+        client=client,
     )
-    assert result["records"] == original["records"]
-    assert "none passed market normalization" in result["error"]
+    assert "CSV" in result["error"]
+    assert data_path.read_text(encoding="utf-8") == "corrupted market data"
 
 
-def test_streamlit_secrets_override_environment_and_auto_select_provider():
+def test_market_filters_and_market_comparison_use_stored_dharun_data(tmp_path):
+    config_path, data_path, metadata_path = _paths(tmp_path)
+    refresh_market_prices(
+        _settings(),
+        config_path=config_path,
+        data_path=data_path,
+        metadata_path=metadata_path,
+        now=datetime(2026, 12, 30, 12, tzinfo=timezone.utc),
+        client=FakeClient(
+            names=["Soybean"],
+            rows={
+                "Soybean": [
+                    _row(market="Market A", modal_price=5600),
+                    _row(market="Market B", modal_price=5800, variety="Black"),
+                ]
+            },
+        ),
+    )
+    assert get_available_markets(
+        commodity="Soybean", data_path=data_path, config_path=config_path
+    ) == ["Market A", "Market B"]
+    comparison = get_market_comparison(
+        "Soybean", data_path=data_path, config_path=config_path
+    )
+    assert comparison["record_count"] == 2
+    assert comparison["lowest_modal_price_inr_per_quintal"] == 5600
+    assert comparison["highest_modal_price_inr_per_quintal"] == 5800
+    selected = get_market_history(
+        "Soybean",
+        district="Indore",
+        market="Market A",
+        data_path=data_path,
+        config_path=config_path,
+    )
+    assert len(selected) == 1
+    assert selected[0]["market"] == "Market A"
+
+
+def test_available_commodities_returns_only_the_provider_list(tmp_path):
+    metadata_path = tmp_path / "sync_metadata.json"
+    metadata_path.write_text(
+        json.dumps({"available_commodities": ["Cotton", "dried mango"]}),
+        encoding="utf-8",
+    )
+    assert get_available_commodities(metadata_path=metadata_path) == [
+        "Cotton",
+        "dried mango",
+    ]
+
+
+def test_dharun_key_can_be_supplied_by_environment_or_streamlit_secrets():
     settings = MarketSettings.from_sources(
-        environment={
-            "MARKET_DATA_PROVIDER": "auto",
-            "DATA_GOV_IN_API_KEY": "from-env",
-        },
-        secrets={"DATA_GOV_IN_API_KEY": "from-secrets"},
+        environment={"DHARUN_API_KEY": "from-environment"},
+        secrets={"DHARUN_API_KEY": "from-streamlit-secrets"},
     )
-    assert settings.data_gov_in_api_key == "from-secrets"
-    assert settings.selected_provider() == "data.gov.in"
+    assert settings.dharun_api_key == "from-streamlit-secrets"
+
+
+def test_msp_comparison_requires_exact_verified_crop_season_and_year():
+    msp_records = load_msp_records()
+    result = compare_mandi_price_with_msp(
+        "Soyabean",
+        6000,
+        season="Kharif",
+        marketing_year="2026-27",
+        msp_records=msp_records,
+    )
+    assert result["msp_inr_per_quintal"] == 5708
+    assert result["difference_inr_per_quintal"] == 292
+    assert result["difference_percentage"] == 292 / 5708 * 100
+    assert (
+        compare_mandi_price_with_msp(
+            "Wheat",
+            2600,
+            season="Rabi",
+            marketing_year="2026-27",
+            msp_records=msp_records,
+        )
+        is None
+    )
+    assert (
+        compare_mandi_price_with_msp(
+            "Garlic",
+            5000,
+            season="Rabi",
+            marketing_year="2026-27",
+            msp_records=msp_records,
+        )
+        is None
+    )

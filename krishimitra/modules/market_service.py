@@ -1,24 +1,60 @@
 from __future__ import annotations
 
+import csv
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 import json
+import logging
+from math import isfinite
 import os
 from pathlib import Path
 import tempfile
+import threading
 from typing import Any, Mapping
+from zoneinfo import ZoneInfo
 
-from krishimitra.modules.market_normalizer import normalize_market_records
-from krishimitra.modules.market_providers import (
-    CedaMarketProvider,
-    DataGovInMarketProvider,
-    MarketProviderError,
+from krishimitra.modules.dharun_mandi_client import (
+    DHARUN_API_DOCUMENTATION_URL,
+    DharunAPIError,
+    DharunMandiClient,
 )
+from krishimitra.modules.market_normalizer import (
+    canonical_crop,
+    normalize_market_records,
+)
+from krishimitra.modules.msp import get_msp_reference, load_msp_records
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "data" / "market" / "config.json"
-DEFAULT_CACHE_PATH = PROJECT_ROOT / "data" / "market" / "latest.json"
+DEFAULT_DATA_PATH = PROJECT_ROOT / "data" / "market" / "mandi_prices.csv"
+DEFAULT_METADATA_PATH = PROJECT_ROOT / "data" / "market" / "sync_metadata.json"
+MARKET_SOURCE = "Dharun India API"
+LOGGER = logging.getLogger(__name__)
+_SYNC_LOCK = threading.Lock()
+CSV_FIELDS = (
+    "state",
+    "district",
+    "market",
+    "commodity",
+    "crop",
+    "variety",
+    "grade",
+    "arrival_date",
+    "date",
+    "min_price",
+    "max_price",
+    "modal_price",
+    "unit",
+    "min_price_inr_per_quintal",
+    "max_price_inr_per_quintal",
+    "modal_price_inr_per_quintal",
+    "price_unit",
+    "source",
+    "source_metadata",
+    "source_values",
+    "fetched_at",
+)
 
 
 class MarketCacheError(RuntimeError):
@@ -27,13 +63,11 @@ class MarketCacheError(RuntimeError):
 
 @dataclass(frozen=True)
 class MarketSettings:
-    provider: str
-    data_gov_in_api_key: str
-    ceda_api_key: str
-    ceda_price_unit: str
+    dharun_api_key: str
     cache_ttl_seconds: int
     stale_threshold_hours: float
     max_retries: int
+    timeout_seconds: float
 
     @classmethod
     def from_sources(
@@ -46,78 +80,38 @@ class MarketSettings:
         for key, value in (secrets or {}).items():
             if value is not None and str(value).strip():
                 values[key] = str(value)
-        ttl = int(values.get("MARKET_CACHE_TTL_SECONDS", "900"))
-        stale_hours = float(values.get("MARKET_STALE_THRESHOLD_HOURS", "24"))
+        ttl = int(values.get("MARKET_CACHE_TTL", "3600"))
+        stale_hours = float(values.get("MARKET_STALE_THRESHOLD_HOURS", "48"))
         retries = int(values.get("MARKET_MAX_RETRIES", "2"))
+        timeout = float(values.get("DHARUN_TIMEOUT_SECONDS", "20"))
         if ttl < 0 or stale_hours < 0:
             raise ValueError("Market cache TTL and stale threshold cannot be negative.")
         if retries < 0 or retries > 5:
-            raise ValueError("Market provider retries must be between 0 and 5.")
-        provider = values.get("MARKET_DATA_PROVIDER", "auto").strip().casefold()
-        if provider not in {"auto", "data.gov.in", "ceda", "offline"}:
-            raise ValueError("MARKET_DATA_PROVIDER must be auto, data.gov.in, ceda, or offline.")
+            raise ValueError("Market retries must be between 0 and 5.")
+        if timeout <= 0:
+            raise ValueError("Dharun request timeout must be greater than zero.")
         return cls(
-            provider=provider,
-            data_gov_in_api_key=values.get("DATA_GOV_IN_API_KEY", "").strip(),
-            ceda_api_key=values.get("CEDA_API_KEY", "").strip(),
-            ceda_price_unit=values.get("CEDA_PRICE_UNIT", "").strip(),
+            dharun_api_key=values.get("DHARUN_API_KEY", "").strip(),
             cache_ttl_seconds=ttl,
             stale_threshold_hours=stale_hours,
             max_retries=retries,
+            timeout_seconds=timeout,
         )
 
-    def selected_provider(self) -> str | None:
-        if self.provider == "offline":
-            return None
-        if self.provider == "auto":
-            if self.data_gov_in_api_key:
-                return "data.gov.in"
-            if self.ceda_api_key:
-                return "ceda"
-            return None
-        return self.provider
-
-    def create_provider(self):
-        selected = self.selected_provider()
-        if selected == "data.gov.in" and self.data_gov_in_api_key:
-            return DataGovInMarketProvider(
-                self.data_gov_in_api_key,
-                requester=_requester(self.max_retries),
-            )
-        if selected == "ceda" and self.ceda_api_key:
-            return CedaMarketProvider(
-                self.ceda_api_key,
-                requester=_requester(self.max_retries),
-                price_unit=self.ceda_price_unit or None,
-            )
-        return None
-
-    def unavailable_message(self) -> str:
-        selected = self.selected_provider()
-        if self.provider == "offline":
-            return "MARKET_DATA_PROVIDER is set to offline; live market fetching is disabled."
-        if selected == "data.gov.in":
-            return "Set DATA_GOV_IN_API_KEY to enable Data.gov.in / AGMARKNET prices."
-        if selected == "ceda":
-            return (
-                "Set CEDA_API_KEY and verify/set CEDA_PRICE_UNIT (for example, "
-                "INR/quintal) because the CEDA response schema does not declare units."
-            )
-        return (
-            "No market API key is configured. Set DATA_GOV_IN_API_KEY or CEDA_API_KEY, "
-            "or select a provider in environment variables / Streamlit secrets."
+    def create_client(self) -> DharunMandiClient:
+        return DharunMandiClient(
+            api_key=self.dharun_api_key,
+            timeout_seconds=self.timeout_seconds,
+            max_retries=self.max_retries,
         )
-
-
-def _requester(max_retries: int):
-    from krishimitra.modules.market_providers import RetryingJsonRequester
-
-    return RetryingJsonRequester(max_retries=max_retries)
 
 
 def load_market_config(path: Path = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
-    with path.open(encoding="utf-8") as file:
-        config = json.load(file)
+    try:
+        with path.open(encoding="utf-8") as file:
+            config = json.load(file)
+    except (OSError, json.JSONDecodeError) as error:
+        raise MarketCacheError(f"Could not read market configuration: {error}") from error
     if not isinstance(config, dict):
         raise ValueError("Market configuration must be a JSON object.")
     if not isinstance(config.get("state"), str) or not config["state"].strip():
@@ -138,55 +132,64 @@ def load_market_config(path: Path = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
             for item in config["commodities"]
         )
     ):
-        raise ValueError("Market configuration must include districts and commodities.")
+        raise ValueError("Market configuration must include valid commodities.")
     return config
 
 
-def _parse_timestamp(value: str) -> datetime:
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+def _utc_now(now: datetime | None = None) -> datetime:
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return current.astimezone(timezone.utc)
+
+
+def _iso_timestamp(value: datetime) -> str:
+    return value.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
 
 
-def _read_cache(path: Path) -> dict[str, Any] | None:
+def _read_metadata(path: Path) -> dict[str, Any]:
     try:
         with path.open(encoding="utf-8") as file:
-            snapshot = json.load(file)
+            metadata = json.load(file)
     except FileNotFoundError:
-        return None
+        return {}
     except (OSError, json.JSONDecodeError) as error:
-        raise MarketCacheError(f"Could not read cached market data: {error}") from error
-    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("records"), list):
-        raise MarketCacheError("Cached market data has an unexpected structure.")
-    if any(not isinstance(row, dict) for row in snapshot["records"]):
-        raise MarketCacheError("Cached market data includes an invalid record.")
-    if not isinstance(snapshot.get("fetched_at"), str) or not snapshot["fetched_at"]:
-        raise MarketCacheError("Cached market data is missing its fetch timestamp.")
-    try:
-        _parse_timestamp(snapshot["fetched_at"])
-    except ValueError as error:
-        raise MarketCacheError("Cached market data has an invalid fetch timestamp.") from error
-    return snapshot
+        raise MarketCacheError(f"Could not read market sync metadata: {error}") from error
+    if not isinstance(metadata, dict):
+        raise MarketCacheError("Market sync metadata must be a JSON object.")
+    return metadata
 
 
-def _write_cache(path: Path, snapshot: dict[str, Any]) -> None:
+def _atomic_write(path: Path, writer: Any, *, mode: str = "w") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = None
+    temporary_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w",
+            mode=mode,
             encoding="utf-8",
+            newline="" if mode == "w" else None,
             dir=path.parent,
-            prefix=path.name + ".",
+            prefix=f"{path.name}.",
             suffix=".tmp",
             delete=False,
-        ) as temporary_file:
-            temporary_file.write(json.dumps(snapshot, ensure_ascii=False, indent=2))
-            temporary_path = Path(temporary_file.name)
+        ) as file:
+            temporary_path = Path(file.name)
+            writer(file)
         temporary_path.replace(path)
     except OSError as error:
-        raise MarketCacheError(f"Could not persist successful market data: {error}") from error
+        raise MarketCacheError(f"Could not persist {path.name}: {error}") from error
     finally:
         if temporary_path is not None:
             try:
@@ -195,157 +198,599 @@ def _write_cache(path: Path, snapshot: dict[str, Any]) -> None:
                 pass
 
 
-def _with_freshness(
-    snapshot: dict[str, Any],
+def _write_metadata(path: Path, metadata: dict[str, Any]) -> None:
+    _atomic_write(
+        path,
+        lambda file: json.dump(metadata, file, ensure_ascii=False, indent=2),
+    )
+
+
+def _json_value(value: str, field: str, default: Any) -> Any:
+    if not value:
+        return default
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError as error:
+        raise MarketCacheError(f"Market CSV has invalid {field} JSON.") from error
+
+
+def _read_records(path: Path, config: dict[str, Any]) -> list[dict[str, Any]]:
+    try:
+        with path.open(encoding="utf-8", newline="") as file:
+            reader = csv.DictReader(file)
+            if reader.fieldnames is None:
+                raise MarketCacheError("Market CSV has no header row.")
+            if not set(CSV_FIELDS).issubset(reader.fieldnames):
+                raise MarketCacheError("Market CSV does not match the Dharun record schema.")
+            records = list(reader)
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError, csv.Error) as error:
+        raise MarketCacheError(f"Could not read stored market records: {error}") from error
+
+    normalized_rows = []
+    for row in records:
+        if row.get("source") != MARKET_SOURCE:
+            raise MarketCacheError("Stored market CSV contains a non-Dharun source record.")
+        for field in ("min_price", "max_price", "modal_price"):
+            if row.get(field):
+                try:
+                    row[field] = float(row[field])
+                except ValueError as error:
+                    raise MarketCacheError(f"Stored market CSV has invalid {field}.") from error
+        row["source_metadata"] = _json_value(
+            row.get("source_metadata", ""), "source_metadata", {}
+        )
+        row["source_values"] = _json_value(row.get("source_values", ""), "source_values", {})
+        normalized_rows.append(row)
+    checked, _ = normalize_market_records(
+        normalized_rows,
+        source=MARKET_SOURCE,
+        fetched_at="",
+        allowed_districts=config["districts"],
+        allowed_commodities=[item["name"] for item in config["commodities"]],
+        default_price_unit="INR/quintal",
+        expected_state=config["state"],
+    )
+    if len(checked) != len(normalized_rows):
+        raise MarketCacheError("Stored market CSV contains invalid or out-of-scope records.")
+    for old, current in zip(normalized_rows, checked):
+        current["fetched_at"] = old.get("fetched_at", "")
+        current["source"] = old["source"]
+        current["source_metadata"] = old["source_metadata"]
+        current["source_values"] = old["source_values"]
+    return checked
+
+
+def _write_records(path: Path, records: list[dict[str, Any]]) -> None:
+    def write(file: Any) -> None:
+        writer = csv.DictWriter(file, fieldnames=CSV_FIELDS, extrasaction="ignore")
+        writer.writeheader()
+        for record in records:
+            output = dict(record)
+            output["source_metadata"] = json.dumps(
+                output.get("source_metadata", {}), ensure_ascii=False, sort_keys=True
+            )
+            output["source_values"] = json.dumps(
+                output.get("source_values", {}), ensure_ascii=False, sort_keys=True
+            )
+            writer.writerow(output)
+
+    _atomic_write(path, write)
+
+
+def _record_key(record: dict[str, Any]) -> tuple[str, ...]:
+    return (
+        str(record.get("state", "")).casefold(),
+        str(record.get("district", "")).casefold(),
+        str(record.get("market", "")).casefold(),
+        str(record.get("commodity") or record.get("crop", "")).casefold(),
+        str(record.get("variety", "")).casefold(),
+        str(record.get("grade", "")).casefold(),
+        str(record.get("arrival_date") or record.get("date", "")),
+    )
+
+
+def _merge_records(
+    existing: list[dict[str, Any]], incoming: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], int]:
+    merged = {_record_key(row): dict(row) for row in existing}
+    changed = 0
+    for row in incoming:
+        key = _record_key(row)
+        if key not in merged or merged[key] != row:
+            changed += 1
+            merged[key] = dict(row)
+    return sorted(
+        merged.values(),
+        key=lambda row: (
+            row["arrival_date"],
+            row["commodity"],
+            row["district"],
+            row["market"].casefold(),
+            row["variety"].casefold(),
+            row["grade"].casefold(),
+        ),
+    ), changed
+
+
+def _snapshot(
+    records: list[dict[str, Any]],
+    metadata: dict[str, Any],
     *,
     now: datetime,
-    stale_threshold_hours: float,
-    cache_ttl_seconds: int,
+    settings: MarketSettings,
     error: str | None = None,
+    sync_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    age = max(0.0, (now - _parse_timestamp(snapshot["fetched_at"])).total_seconds())
     latest_observation = max(
-        (str(row.get("date", "")) for row in snapshot["records"]),
+        (str(row.get("arrival_date") or row.get("date") or "") for row in records),
         default=None,
     )
-    observation_age = 0.0
+    latest_fetch = metadata.get("last_successful_sync_at") or max(
+        (str(row.get("fetched_at") or "") for row in records),
+        default=None,
+    )
+    age_seconds = 0.0
+    parsed_fetch = _parse_timestamp(latest_fetch)
+    if parsed_fetch is not None:
+        age_seconds = max(0.0, (now - parsed_fetch).total_seconds())
+    observation_age_hours = 0.0
     if latest_observation:
         try:
-            observation_date = datetime.fromisoformat(latest_observation).date()
-            observation_age = max(
-                0.0,
-                (now.date() - observation_date).days * 86400.0,
-            )
+            report_day = date.fromisoformat(latest_observation)
+            local_day = now.astimezone(ZoneInfo("Asia/Kolkata")).date()
+            observation_age_hours = max(0, (local_day - report_day).days) * 24.0
         except ValueError:
-            observation_age = float("inf")
-    stale = max(age, observation_age) > stale_threshold_hours * 3600
-    return {
-        **snapshot,
-        "age_seconds": age,
+            observation_age_hours = float("inf")
+    if not records:
+        freshness = "UNAVAILABLE"
+    elif observation_age_hours > settings.stale_threshold_hours:
+        freshness = "STALE"
+    else:
+        freshness = "RECENT"
+    result = {
+        "records": records,
+        "source": MARKET_SOURCE if (records or metadata.get("last_successful_sync_at")) else None,
+        "fetched_at": latest_fetch,
+        "last_successful_sync_at": metadata.get("last_successful_sync_at"),
+        "last_attempted_at": metadata.get("last_attempted_at"),
+        "last_failed_sync_attempt": metadata.get("last_failed_sync_attempt"),
+        "last_failed_error": metadata.get("last_failed_error"),
+        "source_metadata": metadata.get("source_metadata", {}),
+        "available_commodities": metadata.get("available_commodities", []),
+        "stats": metadata.get("stats", {}),
+        "status": freshness,
+        "freshness": freshness,
+        "stale": freshness == "STALE",
         "latest_observation_date": latest_observation,
-        "observation_age_seconds": observation_age,
-        "stale": stale,
-        "freshness": "stale" if stale else "fresh",
-        "cache_ttl_seconds": cache_ttl_seconds,
-        "stale_threshold_hours": stale_threshold_hours,
-        "error": error,
-        "status": "stale" if error or stale else "success",
+        "observation_age_hours": observation_age_hours,
+        "age_seconds": age_seconds,
+        "cache_ttl_seconds": settings.cache_ttl_seconds,
+        "stale_threshold_hours": settings.stale_threshold_hours,
+        "error": error if error is not None else metadata.get("last_error"),
     }
+    if sync_result is not None:
+        result["sync_result"] = sync_result
+    return result
 
 
-def get_market_snapshot(
-    settings: MarketSettings,
+def _api_target_commodities(
+    api_commodities: list[dict[str, Any]], config: dict[str, Any]
+) -> list[str]:
+    allowed = {
+        canonical_crop(item["name"])
+        for item in config["commodities"]
+        if canonical_crop(item["name"]) is not None
+    }
+    names = []
+    for item in api_commodities:
+        name = item.get("commodity")
+        if isinstance(name, str) and name.strip() and canonical_crop(name) in allowed:
+            names.append(name.strip())
+    return list(dict.fromkeys(names))
+
+
+def _refresh_market_prices_unlocked(
+    settings: MarketSettings | None = None,
     *,
     config_path: Path = DEFAULT_CONFIG_PATH,
-    cache_path: Path = DEFAULT_CACHE_PATH,
-    force_refresh: bool = False,
+    data_path: Path = DEFAULT_DATA_PATH,
+    metadata_path: Path = DEFAULT_METADATA_PATH,
     now: datetime | None = None,
-    provider: Any | None = None,
+    client: DharunMandiClient | Any | None = None,
 ) -> dict[str, Any]:
-    current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    active_settings = settings or MarketSettings.from_sources()
+    current_time = _utc_now(now)
+    fetched_at = _iso_timestamp(current_time)
     config = load_market_config(config_path)
-    cached = _read_cache(cache_path)
-    if cached is not None:
-        cached_result = _with_freshness(
-            cached,
-            now=current_time,
-            stale_threshold_hours=settings.stale_threshold_hours,
-            cache_ttl_seconds=settings.cache_ttl_seconds,
-        )
-        if (
-            not force_refresh
-            and cached_result["age_seconds"] <= settings.cache_ttl_seconds
-        ):
-            return cached_result
+    metadata = _read_metadata(metadata_path)
+    metadata["last_attempted_at"] = fetched_at
+    metadata["source"] = MARKET_SOURCE
+    _write_metadata(metadata_path, metadata)
 
-    active_provider = provider if provider is not None else settings.create_provider()
-    if active_provider is None:
-        message = settings.unavailable_message()
-        if cached is not None:
-            return _with_freshness(
-                cached,
-                now=current_time,
-                stale_threshold_hours=settings.stale_threshold_hours,
-                cache_ttl_seconds=settings.cache_ttl_seconds,
-                error=message,
-            )
-        return {
-            "records": [],
-            "source": None,
-            "fetched_at": None,
-            "status": "unavailable",
-            "freshness": "unavailable",
-            "stale": False,
-            "error": message,
-            "cache_ttl_seconds": settings.cache_ttl_seconds,
-            "stale_threshold_hours": settings.stale_threshold_hours,
-        }
-
-    fetched_at = current_time.isoformat()
+    active_client = client if client is not None else active_settings.create_client()
     try:
-        raw_records = active_provider.fetch(config)
-        source = active_provider.name
+        commodity_response = active_client.fetch_mandi_commodities(state=config["state"])
+        if not isinstance(commodity_response.get("data"), list):
+            raise DharunAPIError("Dharun commodities response has invalid data.")
+        api_names = _api_target_commodities(commodity_response["data"], config)
+        raw_records: list[dict[str, Any]] = []
+        price_metas = []
+        for commodity in api_names:
+            response = active_client.fetch_mandi_prices(
+                state=config["state"],
+                commodity=commodity,
+                limit=1000,
+            )
+            if not isinstance(response.get("data"), list):
+                raise DharunAPIError("Dharun mandi response has invalid data.")
+            raw_records.extend(response["data"])
+            price_metas.append(response.get("meta", {}))
+        provider_metadata = {
+            "commodity_response": commodity_response.get("meta", {}),
+            "price_responses": price_metas,
+        }
         records, stats = normalize_market_records(
             raw_records,
-            source=source,
+            source=MARKET_SOURCE,
             fetched_at=fetched_at,
             allowed_districts=config["districts"],
             allowed_commodities=[item["name"] for item in config["commodities"]],
-            default_price_unit=getattr(active_provider, "price_unit", None),
+            default_price_unit="INR/quintal",
+            expected_state=config["state"],
+            source_metadata=provider_metadata,
         )
-        if stats["received_count"] and not stats["valid_count"]:
-            raise MarketProviderError(
-                "The provider returned records, but none passed market normalization."
-            )
-        new_snapshot = {
-            "records": records,
-            "source": source,
-            "fetched_at": fetched_at,
-            "stats": stats,
+        existing = _read_records(data_path, config)
+        merged, changed_count = _merge_records(existing, records)
+        if records:
+            _write_records(data_path, merged)
+        metadata.update(
+            {
+                "last_successful_sync_at": fetched_at,
+                "last_error": None,
+                "source": MARKET_SOURCE,
+                "source_metadata": provider_metadata,
+                "available_commodities": [
+                    item.get("commodity")
+                    for item in commodity_response["data"]
+                    if isinstance(item.get("commodity"), str)
+                ],
+                "stats": stats,
+            }
+        )
+        _write_metadata(metadata_path, metadata)
+        result = {
+            "new_or_updated_count": changed_count,
+            "received_count": stats["received_count"],
+            "valid_count": stats["valid_count"],
+            "invalid_count": stats["invalid_count"],
+            "duplicate_count": stats["duplicate_count"],
+            "total_stored_count": len(merged),
         }
-        _write_cache(cache_path, new_snapshot)
-        return _with_freshness(
-            new_snapshot,
+        return _snapshot(
+            merged,
+            metadata,
             now=current_time,
-            stale_threshold_hours=settings.stale_threshold_hours,
-            cache_ttl_seconds=settings.cache_ttl_seconds,
+            settings=active_settings,
+            sync_result=result,
         )
-    except (MarketProviderError, MarketCacheError, OSError, ValueError, TypeError, KeyError) as error:
+    except (DharunAPIError, MarketCacheError, OSError, ValueError, TypeError, KeyError) as error:
         message = str(error)
-        if cached is not None:
-            return _with_freshness(
-                cached,
-                now=current_time,
-                stale_threshold_hours=settings.stale_threshold_hours,
-                cache_ttl_seconds=settings.cache_ttl_seconds,
-                error=message,
-            )
+        if not isinstance(error, DharunAPIError):
+            LOGGER.warning("Dharun market sync failed: %s", message)
+        metadata["last_failed_sync_attempt"] = fetched_at
+        metadata["last_error"] = message
+        metadata["last_failed_error"] = message
+        try:
+            _write_metadata(metadata_path, metadata)
+        except (MarketCacheError, OSError) as metadata_error:
+            message = f"{message} Sync metadata could not be saved: {metadata_error}"
+        try:
+            existing = _read_records(data_path, config)
+        except MarketCacheError as cache_error:
+            message = f"{message} Existing market CSV was preserved but could not be read: {cache_error}"
+            existing = []
+        return _snapshot(
+            existing,
+            metadata,
+            now=current_time,
+            settings=active_settings,
+            error=message,
+        )
+
+
+def refresh_market_prices(
+    settings: MarketSettings | None = None,
+    *,
+    config_path: Path = DEFAULT_CONFIG_PATH,
+    data_path: Path = DEFAULT_DATA_PATH,
+    metadata_path: Path = DEFAULT_METADATA_PATH,
+    now: datetime | None = None,
+    client: DharunMandiClient | Any | None = None,
+) -> dict[str, Any]:
+    active_settings = settings or MarketSettings.from_sources()
+    current_time = _utc_now(now)
+    if not _SYNC_LOCK.acquire(blocking=False):
+        config = load_market_config(config_path)
+        metadata = _read_metadata(metadata_path)
+        records = _read_records(data_path, config)
         return {
-            "records": [],
-            "source": getattr(active_provider, "name", None),
-            "fetched_at": None,
-            "status": "error",
-            "freshness": "unavailable",
-            "stale": False,
-            "error": message,
-            "cache_ttl_seconds": settings.cache_ttl_seconds,
-            "stale_threshold_hours": settings.stale_threshold_hours,
+            **_snapshot(
+                records,
+                metadata,
+                now=current_time,
+                settings=active_settings,
+                error="A market sync is already running; wait for it to finish.",
+            ),
+            "sync_in_progress": True,
         }
+    try:
+        return _refresh_market_prices_unlocked(
+            active_settings,
+            config_path=config_path,
+            data_path=data_path,
+            metadata_path=metadata_path,
+            now=current_time,
+            client=client,
+        )
+    finally:
+        _SYNC_LOCK.release()
 
 
-def latest_market_quote(records: list[dict[str, Any]], crop: str) -> dict[str, Any] | None:
-    from krishimitra.modules.market_normalizer import canonical_crop
+def get_market_snapshot(
+    settings: MarketSettings | None = None,
+    *,
+    config_path: Path = DEFAULT_CONFIG_PATH,
+    data_path: Path = DEFAULT_DATA_PATH,
+    metadata_path: Path = DEFAULT_METADATA_PATH,
+    force_refresh: bool = False,
+    auto_refresh: bool = True,
+    now: datetime | None = None,
+    client: DharunMandiClient | Any | None = None,
+) -> dict[str, Any]:
+    active_settings = settings or MarketSettings.from_sources()
+    current_time = _utc_now(now)
+    config = load_market_config(config_path)
+    metadata = _read_metadata(metadata_path)
+    records = _read_records(data_path, config)
+    last_attempt = _parse_timestamp(metadata.get("last_attempted_at"))
+    due = last_attempt is None or (
+        current_time - last_attempt
+    ).total_seconds() >= active_settings.cache_ttl_seconds
+    if force_refresh or (auto_refresh and due):
+        return refresh_market_prices(
+            active_settings,
+            config_path=config_path,
+            data_path=data_path,
+            metadata_path=metadata_path,
+            now=current_time,
+            client=client,
+        )
+    return _snapshot(records, metadata, now=current_time, settings=active_settings)
 
+
+def get_market_prices(
+    *,
+    state: str | None = None,
+    district: str | None = None,
+    market: str | None = None,
+    commodity: str | None = None,
+    arrival_date: str | None = None,
+    data_path: Path = DEFAULT_DATA_PATH,
+    config_path: Path = DEFAULT_CONFIG_PATH,
+) -> list[dict[str, Any]]:
+    config = load_market_config(config_path)
+    records = _read_records(data_path, config)
+    canonical = canonical_crop(commodity) if commodity else None
+    return [
+        row
+        for row in records
+        if (state is None or row["state"].casefold() == state.casefold())
+        and (district is None or row["district"].casefold() == district.casefold())
+        and (market is None or row["market"].casefold() == market.casefold())
+        and (commodity is None or row["crop"] == canonical)
+        and (
+            arrival_date is None
+            or (row.get("arrival_date") or row["date"]) == arrival_date
+        )
+    ]
+
+
+def get_latest_market_price(
+    commodity: str,
+    *,
+    state: str | None = None,
+    district: str | None = None,
+    market: str | None = None,
+    data_path: Path = DEFAULT_DATA_PATH,
+    config_path: Path = DEFAULT_CONFIG_PATH,
+) -> dict[str, Any] | None:
+    return latest_market_quote(
+        get_market_prices(
+            state=state,
+            district=district,
+            market=market,
+            commodity=commodity,
+            data_path=data_path,
+            config_path=config_path,
+        ),
+        commodity,
+    )
+
+
+def get_market_history(
+    commodity: str | None = None,
+    *,
+    state: str | None = None,
+    district: str | None = None,
+    market: str | None = None,
+    data_path: Path = DEFAULT_DATA_PATH,
+    config_path: Path = DEFAULT_CONFIG_PATH,
+) -> list[dict[str, Any]]:
+    return get_market_prices(
+        state=state,
+        district=district,
+        market=market,
+        commodity=commodity,
+        data_path=data_path,
+        config_path=config_path,
+    )
+
+
+def get_available_commodities(
+    *,
+    settings: MarketSettings | None = None,
+    state: str = "Madhya Pradesh",
+    refresh: bool = False,
+    metadata_path: Path = DEFAULT_METADATA_PATH,
+    client: DharunMandiClient | Any | None = None,
+) -> list[str]:
+    metadata = _read_metadata(metadata_path)
+    cached = metadata.get("available_commodities")
+    if not refresh and isinstance(cached, list):
+        return [str(value) for value in cached if isinstance(value, str)]
+    active_client = client or (settings or MarketSettings.from_sources()).create_client()
+    response = active_client.fetch_mandi_commodities(state=state)
+    return [
+        row["commodity"]
+        for row in response["data"]
+        if isinstance(row.get("commodity"), str) and row["commodity"].strip()
+    ]
+
+
+def get_available_markets(
+    *,
+    state: str | None = None,
+    district: str | None = None,
+    commodity: str | None = None,
+    data_path: Path = DEFAULT_DATA_PATH,
+    config_path: Path = DEFAULT_CONFIG_PATH,
+) -> list[str]:
+    return sorted(
+        {
+            row["market"]
+            for row in get_market_prices(
+                state=state,
+                district=district,
+                commodity=commodity,
+                data_path=data_path,
+                config_path=config_path,
+            )
+        },
+        key=str.casefold,
+    )
+
+
+def get_market_comparison(
+    commodity: str,
+    *,
+    state: str | None = None,
+    district: str | None = None,
+    data_path: Path = DEFAULT_DATA_PATH,
+    config_path: Path = DEFAULT_CONFIG_PATH,
+) -> dict[str, Any]:
+    records = get_market_prices(
+        state=state,
+        district=district,
+        commodity=commodity,
+        data_path=data_path,
+        config_path=config_path,
+    )
+    prices = [float(row["modal_price_inr_per_quintal"]) for row in records]
+    return {
+        "commodity": canonical_crop(commodity),
+        "record_count": len(records),
+        "markets": sorted({row["market"] for row in records}, key=str.casefold),
+        "lowest_modal_price_inr_per_quintal": min(prices) if prices else None,
+        "highest_modal_price_inr_per_quintal": max(prices) if prices else None,
+        "latest": max(records, key=lambda row: row["arrival_date"], default=None),
+    }
+
+
+def compare_mandi_price_with_msp(
+    crop: str,
+    modal_price: float,
+    *,
+    season: str,
+    marketing_year: str,
+    msp_records: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    if not season.strip() or not marketing_year.strip():
+        return None
+    price = float(modal_price)
+    if not isfinite(price) or price < 0:
+        raise ValueError("Mandi modal price must be finite and non-negative.")
+    records = msp_records if msp_records is not None else load_msp_records()
+    reference = get_msp_reference(crop, records)
+    if (
+        reference is None
+        or str(reference.get("season", "")).casefold() != season.casefold()
+        or str(reference.get("marketing_year", "")) != marketing_year
+    ):
+        reference = next(
+            (
+                record
+                for record in records
+                if canonical_crop(record.get("crop")) == canonical_crop(crop)
+                and str(record.get("season", "")).casefold() == season.casefold()
+                and str(record.get("marketing_year", "")) == marketing_year
+                and record.get("verification_status") == "verified"
+            ),
+            None,
+        )
+    if reference is None:
+        return None
+    msp_value = float(reference["value_inr_per_quintal"])
+    if msp_value <= 0:
+        return None
+    return {
+        "reference": reference,
+        "modal_price_inr_per_quintal": price,
+        "msp_inr_per_quintal": msp_value,
+        "difference_inr_per_quintal": price - msp_value,
+        "difference_percentage": (price - msp_value) / msp_value * 100,
+    }
+
+
+def get_market_data_status(
+    settings: MarketSettings | None = None,
+    **snapshot_options: Any,
+) -> dict[str, Any]:
+    snapshot = get_market_snapshot(settings, **snapshot_options)
+    return {
+        "status": snapshot["status"],
+        "freshness": snapshot["freshness"],
+        "latest_observation_date": snapshot["latest_observation_date"],
+        "fetched_at": snapshot["fetched_at"],
+        "last_successful_sync_at": snapshot["last_successful_sync_at"],
+        "last_failed_sync_attempt": snapshot["last_failed_sync_attempt"],
+        "last_failed_error": snapshot["last_failed_error"],
+        "error": snapshot["error"],
+        "record_count": len(snapshot["records"]),
+    }
+
+
+def latest_market_quote(
+    records: list[dict[str, Any]],
+    crop: str,
+    *,
+    district: str | None = None,
+    market: str | None = None,
+) -> dict[str, Any] | None:
     canonical = canonical_crop(crop)
     matches = [
         row
         for row in records
-        if canonical_crop(row.get("crop")) == canonical and canonical is not None
+        if canonical_crop(row.get("commodity") or row.get("crop")) == canonical
+        and canonical is not None
+        and (district is None or row.get("district", "").casefold() == district.casefold())
+        and (market is None or row.get("market", "").casefold() == market.casefold())
     ]
     return max(
         matches,
         key=lambda row: (
-            str(row.get("date", "")),
+            str(row.get("arrival_date") or row.get("date", "")),
             str(row.get("market", "")).casefold(),
         ),
         default=None,

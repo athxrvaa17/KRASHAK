@@ -4,7 +4,7 @@ A standalone, hackathon-ready Streamlit prototype for a farmer decision journey:
 
 ## Important: demo data only
 
-The crop catalog, yields, costs, storage facilities, machinery listings and finance examples are illustrative. Official mandi observations can be loaded from Data.gov.in / AGMARKNET or CEDA when credentials are configured; without credentials, the app reports market data as unavailable and does not silently substitute the sample CSV. There are no verified forecasts, real scheme/eligibility listings, bookings or payments. Scheme rows are placeholders, not real programs. Crop-health guidance is conservative and non-diagnostic. Do not use this demo as agronomic, financial, medical, or government-benefit advice.
+The crop catalog, yields, costs, storage facilities, machinery listings and finance examples are illustrative. Mandi observations come only from the Dharun India API, which attributes its daily data to AGMARKNET through data.gov.in; if the API has no matching records or is unavailable, the app says so and never substitutes the sample CSV. There are no verified forecasts, real scheme/eligibility listings, bookings or payments. Scheme rows are placeholders, not real programs. Crop-health guidance is conservative and non-diagnostic. Do not use this demo as agronomic, financial, medical, or government-benefit advice.
 
 ## Features
 
@@ -17,8 +17,8 @@ The crop catalog, yields, costs, storage facilities, machinery listings and fina
 - Fertilizer-rate conversions among kg/acre, kg/hectare and gram/acre; water-volume conversion between litres and cubic metres; irrigation-volume estimates from area and depth; and metre/kilometre conversion.
 - Consistent INR display with Indian digit grouping (for example, ₹1,00,000), DD/MM/YYYY date display, and a small Hindi agricultural terminology glossary.
 - A session-only Madhya Pradesh district/crop/mandi configuration template. It starts empty: district, crop suitability and mandi records are not verified or supplied as official data.
-- Optional official-provider mandi observations for Madhya Pradesh districts Indore, Ujjain and Dewas and Soybean, Wheat, Gram and Garlic; market names are taken from provider responses, not hard-coded. Each price carries source/date context and is normalized to ₹/quintal.
-- A separately opt-in illustrative mandi-history chart and recent-mean baseline (not an AI prediction); it is never blended with provider observations.
+- Optional Dharun mandi observations for Madhya Pradesh districts Indore, Ujjain and Dewas and Soybean, Wheat, Gram and Garlic; exact commodity and market names are accepted only from API responses. Prices are normalized to ₹/quintal.
+- A separately opt-in illustrative mandi-history chart; it is never blended with provider observations or projected into a forecast.
 - Verified MSP references for Soybean, Wheat and Gram with official PIB source links and marketing seasons; no garlic MSP is inferred.
 - Sell-now vs. store comparison with kilogram, quintal or metric-tonne quantity entry, ₹/quintal prices, storage costs and estimated loss.
 - Searchable illustrative warehouse directory; no availability verification or booking.
@@ -47,23 +47,27 @@ The crop catalog, yields, costs, storage facilities, machinery listings and fina
 
 4. Open the local URL printed by Streamlit (normally `http://localhost:8501`).
 
-## Official MSP and mandi data
+## Dharun mandi API and official MSP
 
-The app defaults to `MARKET_DATA_PROVIDER=auto`: Data.gov.in is selected when its key is configured, otherwise CEDA is selected when its key is configured. Set credentials as environment variables or Streamlit secrets. See [.env.example](.env.example); it is a template, not automatically loaded as a dotenv file. Never commit a real key. The app does not embed or use the public sample Data.gov.in key.
+The sole external mandi-price provider is the [Dharun India API](https://api.dharun.dev/docs/mandi). It returns daily wholesale mandi records attributed to AGMARKNET through data.gov.in. The app uses `GET https://api.dharun.dev/v1/mandi` and `GET https://api.dharun.dev/v1/mandi/commodities`; filters are sent as query parameters. API keys are optional for ordinary requests.
 
-| Setting | Purpose |
-| --- | --- |
-| `DATA_GOV_IN_API_KEY` | Personal key from the Data.gov.in account page. The adapter calls the documented AGMARKNET resource with `api-key`, `format=json`, `offset`, `limit` (at most 1000), and state/district/commodity filters. |
-| `CEDA_API_KEY` | CEDA bearer token. The adapter uses the documented commodity and geography lookups, then resolves provider market IDs/names before requesting prices. |
-| `CEDA_PRICE_UNIT` | Required for CEDA because its documented price response schema omits a unit. Set only after verifying the unit for your CEDA account/data; supported values include `INR/quintal` and `INR/tonne`. Tonne prices are divided by 10 before use. |
-| `MARKET_DATA_PROVIDER` | `auto`, `data.gov.in`, `ceda`, or `offline`. |
-| `MARKET_CACHE_TTL_SECONDS` | Cache duration (default 900 seconds). |
-| `MARKET_STALE_THRESHOLD_HOURS` | Age after which cached observations are explicitly marked stale (default 24 hours). |
-| `MARKET_MAX_RETRIES` | Bounded retries for transient provider failures (default 2; maximum 5). |
+Set `DHARUN_API_KEY` in the process environment or Streamlit secrets only if you have an optional key for higher rate limits. Requests use the Bearer authorization header; the key is never hard-coded or shown in errors. The [.env.example](.env.example) file is a template, not automatically loaded as a dotenv file. Other settings are `DHARUN_TIMEOUT_SECONDS` (default 20), `MARKET_CACHE_TTL` (default 3600 seconds), `MARKET_STALE_THRESHOLD_HOURS` (default 48), and `MARKET_MAX_RETRIES` (default 2, maximum 5).
 
-The provider query scope is configured in `data/market/config.json`. It identifies the requested state, districts, crop aliases and provider commodity terms; it contains no assumed mandi names. The app attempts a refresh on startup when the cache has expired and also provides a manual sidebar refresh. A failed refresh leaves the last successful `data/market/latest.json` cache intact and displays the error and stale status. See the [Data.gov.in AGMARKNET resource API](https://www.data.gov.in/backend/dataapi/v1/swagger/9ef84268-d588-465a-a308-a864a43d0070) and [CEDA API documentation](https://api.ceda.ashoka.edu.in/documentation/). Data.gov.in's API documentation does not define an arrivals quantity/unit in its response schema, so arrivals are not displayed. CEDA's date range is the latest 30 days. Both adapters use provider-returned prices only; no live API was called in this implementation because no provider credentials were configured. Provider request shapes are tested with mocked responses.
+`data/market/config.json` initially scopes the app to Madhya Pradesh, Indore/Ujjain/Dewas and Soybean/Wheat/Gram/Garlic. Dharun’s live commodity list is checked before price requests; the app does not assume these crops exist in each district or hard-code market names. In an unauthenticated live check on 30/12/2026, the latest MP commodity list contained Cotton and dried mango; each of the 12 requested district/crop combinations returned zero latest-day records. This is coverage evidence for that check, not a promise about later API data.
 
-Mandi observations and the simulator's market-price option use INR per quintal. The Data.gov.in AGMARKNET adapter treats the resource's reported market prices as rupees per quintal. CEDA unit metadata is not present in its documented price response and must be explicitly configured; unknown units are rejected. Records with invalid values, unsupported units, or out-of-scope districts/crops are skipped and counted. Duplicate market/day/commodity/variety/grade rows are removed. Arrival quantities are retained only when a provider explicitly supplies a quantity unit.
+The **Refresh Prices Now** button performs a real API sync. Successful validated observations are stored in the ignored runtime files `data/market/mandi_prices.csv` and `data/market/sync_metadata.json`; records append/update by state, district, market, commodity, variety, grade and arrival date. Empty results do not replace history, and a failed request retains the last valid rows while recording the failed attempt. The app displays API fetch time separately from arrival/report date and last successful sync. Freshness is based on the actual arrival/report date: `RECENT`, `STALE`, or `UNAVAILABLE`; `DEMO` appears only inside the explicitly enabled illustrative-history section. Dharun documents a rolling 30-day API window; older successfully stored rows remain in the local CSV.
+
+To synchronize independently of Streamlit, run:
+
+```powershell
+py -m scripts.sync_market_prices
+```
+
+Schedule that command with an external scheduler. For a Linux cron host, the equivalent Asia/Kolkata entries are `0 10 * * *` and `0 15 * * *`; the corresponding UTC entries are `30 4 * * *` and `30 9 * * *`. Dharun checks its upstream dataset about every three hours, so more frequent local syncs cannot make upstream prices newer.
+
+The app and simulator use INR per quintal. Dharun’s response fields observed for price records are `state`, `district`, `market`, `commodity`, `variety`, `grade`, `date`, `min_price`, `max_price`, and `modal_price`; source metadata is retained for audit. Invalid records are rejected, and duplicates preserve distinct varieties and grades. Historical requests use the documented `date` filter only within the rolling 30-day window.
+
+MSP remains separate from mandi observations and continues to come from verified government notifications in `data/market/msp.csv`. An announced MSP is not an actual mandi price and does not guarantee procurement. Price comparisons require an explicitly selected verified crop season and marketing year; no comparison is inferred when a matching record is unavailable. Garlic has no configured MSP.
 
 The verified MSP references in `data/market/msp.csv` are:
 
@@ -95,13 +99,13 @@ Then open `http://localhost:8501`.
 
 1. **Set up a farm:** keep the seeded 2-hectare Loamy/Rabi profile or change soil, season and water; discuss why rule-based candidates rank differently.
 2. **Compare crop economics:** select Wheat or Chickpea and adjust price/yield; explain that gross margin is a transparent scenario, not a promised return.
-3. **Explore mandi context:** choose Wheat or Tomato, show the fabricated history and the recent-mean baseline, and call out that it is not live or validated.
+3. **Explore mandi context:** inspect Dharun-reported data when available, or enable the separate fabricated demo history and call out that it is not live market data.
 4. **Make a storage decision:** enter a possible future price, holding cost and quality loss; compare net scenario values before real-world logistics and risk.
 5. **Show supporting tools:** filter sample facilities/machinery, try symptom observation guidance, inspect scheme placeholders, then add a transaction to the session-only finance ledger.
 
 ## Data provenance and limitations
 
-Files under `data/sample/` were authored solely to make the demonstration interactive; they are not sourced from a market, government agency, provider or farmer record. The sample mandi CSV is synthetic. Dates, catalog prices, soil/weather ranges, NPK references, input costs, crop windows and crop profiles are synthetic. The crop catalog contains rough sample assumptions and no location-specific calibration. The demo baseline repeats an average and has no predictive validation. Provider observations are kept separately from demo history, with source and retrieval time displayed.
+Files under `data/sample/` were authored solely to make the demonstration interactive; they are not sourced from a market, government agency, provider or farmer record. The sample mandi CSV is synthetic. Dates, catalog prices, soil/weather ranges, NPK references, input costs, crop windows and crop profiles are synthetic. The crop catalog contains rough sample assumptions and no location-specific calibration. Provider observations are kept separately from demo history, with source and retrieval time displayed. No fabricated future price forecast is produced.
 
 Crop catalog yields use metric tonnes per hectare; crop scenario prices and normalized mandi observations use Indian rupees per quintal. Provider prices reported per metric tonne are divided by 10 before use. Weight conversion uses 100 kilograms per quintal and 1,000 kilograms per metric tonne. Hectares and acres use a fixed standard conversion. Bigha and Biswa sizes are not assumed: users must provide and confirm a source-backed hectares-per-unit factor for the entered district and village before those values are converted.
 
