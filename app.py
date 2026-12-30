@@ -17,10 +17,12 @@ from krishimitra.modules.crop_recommendation import estimate_profit, recommend_c
 from krishimitra.modules.crop_health import get_guidance
 from krishimitra.modules.finance import summarize_finances
 from krishimitra.modules.mandi import latest_price
+from krishimitra.modules.dharun_mandi_client import DharunAPIError
 from krishimitra.modules.market_service import (
     MarketCacheError,
     MarketSettings,
     compare_mandi_price_with_msp,
+    discover_dharun_commodities,
     get_market_snapshot,
     latest_market_quote,
     load_market_config,
@@ -97,7 +99,11 @@ def _empty_market_snapshot(message: str) -> dict:
         "records": [],
         "source": None,
         "fetched_at": None,
-        "status": "UNAVAILABLE",
+        "status": "NOT_CHECKED",
+        "availability_status": "NOT_CHECKED",
+        "api_connection_result": None,
+        "diagnostics": {},
+        "no_data_reason": None,
         "freshness": "UNAVAILABLE",
         "stale": False,
         "error": message,
@@ -106,6 +112,29 @@ def _empty_market_snapshot(message: str) -> dict:
         "last_successful_sync_at": None,
         "last_failed_sync_attempt": None,
     }
+
+
+def _market_status_message(status: str) -> str:
+    return {
+        "API_CONNECTED_DATA_AVAILABLE": (
+            "Dharun is connected and returned valid configured-crop records for the latest day."
+        ),
+        "API_CONNECTED_NO_MATCHING_DATA": (
+            "Dharun is connected, but no valid configured-crop records are available for the "
+            "latest day. This is a data-coverage gap, not an API outage."
+        ),
+        "API_UNREACHABLE": (
+            "Dharun could not be reached. Previously stored market records are retained."
+        ),
+        "API_ERROR": (
+            "Dharun returned an API or response error. Previously stored market records are retained."
+        ),
+        "STORED_DATA_STALE": (
+            "The stored mandi observations are stale. They are retained but should not be treated "
+            "as current prices."
+        ),
+        "NOT_CHECKED": "Dharun has not been checked yet; use Refresh Prices Now to check.",
+    }.get(status, "Market data status is unknown; refresh to check Dharun.")
 
 
 def _format_market_timestamp(value: str | None) -> str:
@@ -640,13 +669,24 @@ def render_mandi_tab(
     if isinstance(source_info, dict) and source_info.get("attribution"):
         st.caption(f"Upstream attribution: {source_info['attribution']}")
     status_column, report_column = st.columns(2)
-    status_column.metric("Data freshness", market_snapshot["status"])
+    status_column.metric("Data availability", market_snapshot["availability_status"])
     report_column.metric(
         "Latest mandi arrival/report date",
         format_indian_date(market_snapshot["latest_observation_date"])
         if market_snapshot.get("latest_observation_date")
         else "Unavailable",
     )
+    status_message = _market_status_message(market_snapshot["availability_status"])
+    if market_snapshot["availability_status"] == "API_CONNECTED_DATA_AVAILABLE":
+        st.success(status_message)
+    elif market_snapshot["availability_status"] == "API_CONNECTED_NO_MATCHING_DATA":
+        st.info(status_message)
+    elif market_snapshot["availability_status"] == "API_UNREACHABLE":
+        st.warning(status_message)
+    elif market_snapshot["availability_status"] in {"API_ERROR", "STORED_DATA_STALE"}:
+        st.warning(status_message)
+    else:
+        st.caption(status_message)
     if market_snapshot.get("stale"):
         st.warning(
             "The latest API-reported mandi date is stale "
@@ -654,6 +694,72 @@ def render_mandi_tab(
         )
     if market_snapshot.get("error"):
         st.warning(market_snapshot["error"])
+
+    diagnostics = market_snapshot.get("diagnostics", {})
+    if diagnostics:
+        with st.expander("Latest refresh diagnostics"):
+            st.caption(
+                f"API connection: {diagnostics.get('api_connection_result', 'not recorded')} · "
+                f"requested {diagnostics.get('requested_commodity_count', 0)} commodities across "
+                f"{diagnostics.get('requested_district_count', 0)} districts."
+            )
+            count_columns = st.columns(4)
+            count_columns[0].metric("Received", diagnostics.get("received_record_count", 0))
+            count_columns[1].metric("Valid", diagnostics.get("valid_record_count", 0))
+            count_columns[2].metric("Rejected", diagnostics.get("rejected_record_count", 0))
+            count_columns[3].metric("Stored", diagnostics.get("stored_record_count", 0))
+            if diagnostics.get("no_data_reason"):
+                st.info(diagnostics["no_data_reason"])
+            crop_checks = diagnostics.get("configured_crop_checks", [])
+            if crop_checks:
+                st.dataframe(
+                    pd.DataFrame(crop_checks),
+                    width="stretch",
+                    hide_index=True,
+                    alt="Configured crop names checked against Dharun's commodity list and price records",
+                )
+
+    with st.expander("Discover all commodities reported by Dharun"):
+        st.caption(
+            "This separate provider discovery does not add commodities to the farmer dashboard "
+            "or its configured crop list."
+        )
+        if st.button(
+            "Check all Madhya Pradesh commodities",
+            key="discover_all_dharun_commodities",
+        ):
+            try:
+                st.session_state["dharun_commodity_discovery"] = (
+                    discover_dharun_commodities(
+                        settings=settings,
+                        state=market_config["state"],
+                    )
+                )
+                st.session_state.pop("dharun_commodity_discovery_error", None)
+            except (DharunAPIError, ValueError) as error:
+                st.session_state["dharun_commodity_discovery_error"] = str(error)
+        if st.session_state.get("dharun_commodity_discovery_error"):
+            st.warning(st.session_state["dharun_commodity_discovery_error"])
+        discovery = st.session_state.get("dharun_commodity_discovery")
+        if discovery:
+            discovered = discovery["commodities"]
+            if discovered:
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "Commodity reported by Dharun": item["commodity"],
+                                "Reported market count": item["reported_market_count"],
+                            }
+                            for item in discovered
+                        ]
+                    ),
+                    width="stretch",
+                    hide_index=True,
+                    alt="All commodities Dharun reports for Madhya Pradesh and their reported market counts",
+                )
+            else:
+                st.info("Dharun returned no commodity names for Madhya Pradesh.")
 
     state = st.selectbox("State", [market_config["state"]], key="mandi_state")
     district_options = ["All districts", *sorted(set(market_config["districts"]))]
@@ -770,10 +876,19 @@ def render_mandi_tab(
                 "Commodity names currently reported by Dharun for this state: "
                 + ", ".join(available)
             )
-        st.info(
-            "No stored Dharun records match these filters. No demo price or substitute market "
-            "record is used; try another date or refresh later."
-        )
+        if records:
+            st.info(
+                "No stored Dharun records match the selected filters. Choose another district, "
+                "crop, market, or arrival date."
+            )
+        else:
+            no_data_reason = market_snapshot.get("no_data_reason") or (
+                "No validated Dharun market records are currently stored."
+            )
+            st.info(
+                no_data_reason
+                + " No demo price or substitute market record is used."
+            )
 
     if st.checkbox(
         "Show illustrative demo history (separate from official data)",
@@ -1306,7 +1421,10 @@ def main() -> None:
         )
     with st.sidebar:
         st.subheader("Market data")
-        st.caption(f"Dharun India API · {market_snapshot['freshness']}")
+        st.caption(
+            f"Dharun India API · {market_snapshot['availability_status']} · "
+            f"data freshness {market_snapshot['freshness']}"
+        )
         if market_snapshot.get("error"):
             st.caption("Refresh issue; see the Mandi prices tab for details.")
         elif market_snapshot.get("records"):

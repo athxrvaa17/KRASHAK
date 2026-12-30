@@ -23,10 +23,12 @@ class DharunAPIError(RuntimeError):
         *,
         status_code: int | None = None,
         endpoint: str | None = None,
+        is_unreachable: bool = False,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.endpoint = endpoint
+        self.is_unreachable = is_unreachable
         endpoint_text = f" at {endpoint}" if endpoint else ""
         LOGGER.warning("Dharun API error%s: %s", endpoint_text, message)
 
@@ -97,6 +99,7 @@ class DharunMandiClient:
                 raise DharunAPIError(
                     f"Dharun GET {path} timed out after {self.timeout_seconds:g}s.",
                     endpoint=path,
+                    is_unreachable=True,
                 ) from error
             except requests.ConnectionError as error:
                 if attempt < self.max_retries:
@@ -105,6 +108,7 @@ class DharunMandiClient:
                 raise DharunAPIError(
                     f"Could not connect to Dharun GET {path}.",
                     endpoint=path,
+                    is_unreachable=True,
                 ) from error
             except requests.RequestException as error:
                 raise DharunAPIError(

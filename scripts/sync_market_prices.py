@@ -11,6 +11,9 @@ def main() -> int:
     result = refresh_market_prices(settings)
     summary = {
         "status": result["status"],
+        "api_connection_result": result["api_connection_result"],
+        "diagnostics": result["diagnostics"],
+        "no_data_reason": result["no_data_reason"],
         "source": result["source"],
         "last_successful_sync_at": result["last_successful_sync_at"],
         "latest_observation_date": result["latest_observation_date"],

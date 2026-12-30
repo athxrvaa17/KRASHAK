@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import logging
 from math import isfinite
@@ -349,6 +349,9 @@ def _snapshot(
         freshness = "STALE"
     else:
         freshness = "RECENT"
+    availability_status = metadata.get("availability_status", "NOT_CHECKED")
+    if records and freshness == "STALE":
+        availability_status = "STORED_DATA_STALE"
     result = {
         "records": records,
         "source": MARKET_SOURCE if (records or metadata.get("last_successful_sync_at")) else None,
@@ -360,7 +363,11 @@ def _snapshot(
         "source_metadata": metadata.get("source_metadata", {}),
         "available_commodities": metadata.get("available_commodities", []),
         "stats": metadata.get("stats", {}),
-        "status": freshness,
+        "status": availability_status,
+        "availability_status": availability_status,
+        "api_connection_result": metadata.get("api_connection_result"),
+        "diagnostics": metadata.get("diagnostics", {}),
+        "no_data_reason": metadata.get("no_data_reason"),
         "freshness": freshness,
         "stale": freshness == "STALE",
         "latest_observation_date": latest_observation,
@@ -391,6 +398,108 @@ def _api_target_commodities(
     return list(dict.fromkeys(names))
 
 
+def _crop_diagnostics(
+    config: dict[str, Any],
+    available_names: list[str],
+    latest_records: list[dict[str, Any]],
+    historical_records: list[dict[str, Any]],
+    stored_records: list[dict[str, Any]],
+    *,
+    today: date,
+) -> list[dict[str, Any]]:
+    api_names = {
+        canonical_crop(name): name
+        for name in available_names
+        if canonical_crop(name) is not None
+    }
+    window_start = today - timedelta(days=29)
+    checks = []
+    for item in config["commodities"]:
+        crop = canonical_crop(item["name"]) or item["name"]
+        api_name = api_names.get(canonical_crop(item["name"]))
+        latest_crop_records = [
+            row for row in latest_records if row["crop"] == crop
+        ]
+        latest_exists = bool(latest_crop_records)
+        latest_record_date = max(
+            (row["arrival_date"] for row in latest_crop_records),
+            default=None,
+        )
+        latest_window_exists = any(
+            row["crop"] == crop
+            and window_start.isoformat() <= row["arrival_date"] <= today.isoformat()
+            for row in latest_records
+        )
+        historical_api_exists = any(
+            row["crop"] == crop
+            and window_start.isoformat() <= row["arrival_date"] <= today.isoformat()
+            for row in historical_records
+        )
+        historical_stored_exists = any(
+            row["crop"] == crop
+            and window_start.isoformat() <= row["arrival_date"] <= today.isoformat()
+            for row in stored_records
+        )
+        checks.append(
+            {
+                "configured_crop": item["name"],
+                "api_commodity_name": api_name,
+                "commodity_listed": api_name is not None,
+                "latest_day_record_exists": latest_exists,
+                "latest_record_date": latest_record_date,
+                "historical_record_exists_30d": (
+                    historical_api_exists or historical_stored_exists or latest_window_exists
+                ),
+                "historical_record_source": (
+                    "Dharun API (30-day lookup)"
+                    if historical_api_exists
+                    else "Dharun latest response"
+                    if latest_window_exists
+                    else "stored records"
+                    if historical_stored_exists
+                    else "none"
+                ),
+            }
+        )
+    return checks
+
+
+def _no_data_reason(
+    *,
+    config: dict[str, Any],
+    available_names: list[str],
+    latest_records: list[dict[str, Any]],
+    received_count: int,
+    rejected_count: int,
+) -> str | None:
+    if latest_records:
+        return None
+    configured_names = [item["name"] for item in config["commodities"]]
+    matching_names = [
+        name
+        for name in available_names
+        if canonical_crop(name) in {
+            canonical_crop(configured) for configured in configured_names
+        }
+    ]
+    if not matching_names:
+        returned = ", ".join(available_names) if available_names else "no commodity names"
+        return (
+            f"Dharun connected and returned {returned}, but none match the "
+            f"{len(configured_names)} configured crops ({', '.join(configured_names)}); "
+            "the latest-price request returned no configured-crop records."
+        )
+    if received_count and rejected_count == received_count:
+        return (
+            f"Dharun returned {received_count} records for configured commodities, but all "
+            "were rejected by strict state, district, crop, price, date, and market validation."
+        )
+    return (
+        f"Dharun connected and listed {', '.join(matching_names)}, but returned no valid "
+        "configured-crop records in the latest-price response."
+    )
+
+
 def _refresh_market_prices_unlocked(
     settings: MarketSettings | None = None,
     *,
@@ -410,13 +519,25 @@ def _refresh_market_prices_unlocked(
     _write_metadata(metadata_path, metadata)
 
     active_client = client if client is not None else active_settings.create_client()
+    connection_result = None
+    available_names: list[str] = []
+    latest_raw_records: list[dict[str, Any]] = []
+    historical_raw_records: list[dict[str, Any]] = []
     try:
         commodity_response = active_client.fetch_mandi_commodities(state=config["state"])
         if not isinstance(commodity_response.get("data"), list):
             raise DharunAPIError("Dharun commodities response has invalid data.")
+        connection_result = "connected"
+        available_names = [
+            row["commodity"].strip()
+            for row in commodity_response["data"]
+            if isinstance(row, dict)
+            and isinstance(row.get("commodity"), str)
+            and row["commodity"].strip()
+        ]
         api_names = _api_target_commodities(commodity_response["data"], config)
-        raw_records: list[dict[str, Any]] = []
         price_metas = []
+        historical_metas = []
         for commodity in api_names:
             response = active_client.fetch_mandi_prices(
                 state=config["state"],
@@ -425,11 +546,76 @@ def _refresh_market_prices_unlocked(
             )
             if not isinstance(response.get("data"), list):
                 raise DharunAPIError("Dharun mandi response has invalid data.")
-            raw_records.extend(response["data"])
+            latest_raw_records.extend(response["data"])
             price_metas.append(response.get("meta", {}))
+
+        existing = _read_records(data_path, config)
+        latest_provider_metadata = {
+            "commodity_response": commodity_response.get("meta", {}),
+            "price_responses": price_metas,
+        }
+        latest_records, latest_stats = normalize_market_records(
+            latest_raw_records,
+            source=MARKET_SOURCE,
+            fetched_at=fetched_at,
+            allowed_districts=config["districts"],
+            allowed_commodities=[item["name"] for item in config["commodities"]],
+            default_price_unit="INR/quintal",
+            expected_state=config["state"],
+            source_metadata=latest_provider_metadata,
+        )
+        today = current_time.astimezone(ZoneInfo("Asia/Kolkata")).date()
+        window_start = today - timedelta(days=29)
+        api_names_by_crop = {
+            canonical_crop(name): name
+            for name in available_names
+            if canonical_crop(name) is not None
+        }
+        for item in config["commodities"]:
+            crop = canonical_crop(item["name"]) or item["name"]
+            has_recent_record = any(
+                row["crop"] == crop
+                and window_start.isoformat()
+                <= row["arrival_date"]
+                <= today.isoformat()
+                for row in [*latest_records, *existing]
+            )
+            api_name = api_names_by_crop.get(canonical_crop(item["name"]))
+            if has_recent_record or api_name is None:
+                continue
+            for days_ago in range(1, 30):
+                historical_date = (today - timedelta(days=days_ago)).isoformat()
+                response = active_client.fetch_mandi_prices(
+                    state=config["state"],
+                    commodity=api_name,
+                    date=historical_date,
+                    limit=1000,
+                )
+                if not isinstance(response.get("data"), list):
+                    raise DharunAPIError("Dharun historical mandi response has invalid data.")
+                rows = response["data"]
+                historical_raw_records.extend(rows)
+                historical_metas.append(response.get("meta", {}))
+                if rows:
+                    checked, _ = normalize_market_records(
+                        rows,
+                        source=MARKET_SOURCE,
+                        fetched_at=fetched_at,
+                        allowed_districts=config["districts"],
+                        allowed_commodities=[item["name"] for item in config["commodities"]],
+                        default_price_unit="INR/quintal",
+                        expected_state=config["state"],
+                        source_metadata=latest_provider_metadata,
+                    )
+                    if checked:
+                        break
+
+        raw_records = [*latest_raw_records, *historical_raw_records]
         provider_metadata = {
             "commodity_response": commodity_response.get("meta", {}),
             "price_responses": price_metas,
+            "historical_responses": historical_metas,
+            "historical_lookup_window_days": 30,
         }
         records, stats = normalize_market_records(
             raw_records,
@@ -441,21 +627,74 @@ def _refresh_market_prices_unlocked(
             expected_state=config["state"],
             source_metadata=provider_metadata,
         )
-        existing = _read_records(data_path, config)
+        historical_records, _ = normalize_market_records(
+            historical_raw_records,
+            source=MARKET_SOURCE,
+            fetched_at=fetched_at,
+            allowed_districts=config["districts"],
+            allowed_commodities=[item["name"] for item in config["commodities"]],
+            default_price_unit="INR/quintal",
+            expected_state=config["state"],
+            source_metadata=provider_metadata,
+        )
         merged, changed_count = _merge_records(existing, records)
         if records:
             _write_records(data_path, merged)
+        crop_checks = _crop_diagnostics(
+            config,
+            available_names,
+            latest_records,
+            historical_records,
+            existing,
+            today=today,
+        )
+        latest_day_available = any(
+            check["latest_day_record_exists"] for check in crop_checks
+        )
+        no_data_reason = _no_data_reason(
+            config=config,
+            available_names=available_names,
+            latest_records=latest_records,
+            received_count=len(latest_raw_records),
+            rejected_count=latest_stats["invalid_count"],
+        )
+        status_before_refresh = _snapshot(
+            merged,
+            {**metadata, "last_successful_sync_at": fetched_at},
+            now=current_time,
+            settings=active_settings,
+        )
+        diagnostics = {
+            "api_connection_result": connection_result,
+            "available_commodities": available_names,
+            "requested_commodity_count": len(config["commodities"]),
+            "requested_district_count": len(config["districts"]),
+            "received_record_count": stats["received_count"],
+            "valid_record_count": stats["valid_count"],
+            "rejected_record_count": stats["invalid_count"],
+            "duplicate_record_count": stats["duplicate_count"],
+            "stored_record_count": len(merged),
+            "no_data_reason": no_data_reason,
+            "configured_crop_checks": crop_checks,
+        }
+        availability_status = (
+            "API_CONNECTED_DATA_AVAILABLE"
+            if latest_day_available
+            else "STORED_DATA_STALE"
+            if merged and status_before_refresh["freshness"] == "STALE"
+            else "API_CONNECTED_NO_MATCHING_DATA"
+        )
         metadata.update(
             {
                 "last_successful_sync_at": fetched_at,
                 "last_error": None,
                 "source": MARKET_SOURCE,
                 "source_metadata": provider_metadata,
-                "available_commodities": [
-                    item.get("commodity")
-                    for item in commodity_response["data"]
-                    if isinstance(item.get("commodity"), str)
-                ],
+                "api_connection_result": connection_result,
+                "availability_status": availability_status,
+                "no_data_reason": no_data_reason,
+                "diagnostics": diagnostics,
+                "available_commodities": available_names,
                 "stats": stats,
             }
         )
@@ -467,6 +706,8 @@ def _refresh_market_prices_unlocked(
             "invalid_count": stats["invalid_count"],
             "duplicate_count": stats["duplicate_count"],
             "total_stored_count": len(merged),
+            "stored_count": len(merged),
+            "rejected_count": stats["invalid_count"],
         }
         return _snapshot(
             merged,
@@ -479,18 +720,76 @@ def _refresh_market_prices_unlocked(
         message = str(error)
         if not isinstance(error, DharunAPIError):
             LOGGER.warning("Dharun market sync failed: %s", message)
+        if isinstance(error, DharunAPIError) and error.is_unreachable:
+            connection_result = "unreachable"
+        elif connection_result is None:
+            connection_result = "error"
         metadata["last_failed_sync_attempt"] = fetched_at
         metadata["last_error"] = message
         metadata["last_failed_error"] = message
-        try:
-            _write_metadata(metadata_path, metadata)
-        except (MarketCacheError, OSError) as metadata_error:
-            message = f"{message} Sync metadata could not be saved: {metadata_error}"
         try:
             existing = _read_records(data_path, config)
         except MarketCacheError as cache_error:
             message = f"{message} Existing market CSV was preserved but could not be read: {cache_error}"
             existing = []
+        failed_status = (
+            "API_UNREACHABLE" if connection_result == "unreachable" else "API_ERROR"
+        )
+        today = current_time.astimezone(ZoneInfo("Asia/Kolkata")).date()
+        failed_latest_records, failed_stats = normalize_market_records(
+            latest_raw_records,
+            source=MARKET_SOURCE,
+            fetched_at=fetched_at,
+            allowed_districts=config["districts"],
+            allowed_commodities=[item["name"] for item in config["commodities"]],
+            default_price_unit="INR/quintal",
+            expected_state=config["state"],
+        )
+        failed_historical_records, _ = normalize_market_records(
+            historical_raw_records,
+            source=MARKET_SOURCE,
+            fetched_at=fetched_at,
+            allowed_districts=config["districts"],
+            allowed_commodities=[item["name"] for item in config["commodities"]],
+            default_price_unit="INR/quintal",
+            expected_state=config["state"],
+        )
+        failure_diagnostics = {
+            "api_connection_result": connection_result,
+            "available_commodities": available_names,
+            "requested_commodity_count": len(config["commodities"]),
+            "requested_district_count": len(config["districts"]),
+            "received_record_count": len(latest_raw_records) + len(historical_raw_records),
+            "valid_record_count": failed_stats["valid_count"],
+            "rejected_record_count": failed_stats["invalid_count"],
+            "stored_record_count": len(existing),
+            "no_data_reason": message,
+            "configured_crop_checks": _crop_diagnostics(
+                config,
+                available_names,
+                failed_latest_records,
+                failed_historical_records,
+                existing,
+                today=today,
+            ),
+        }
+        snapshot = _snapshot(
+            existing,
+            metadata,
+            now=current_time,
+            settings=active_settings,
+            error=message,
+        )
+        if existing and snapshot["freshness"] == "STALE":
+            failed_status = "STORED_DATA_STALE"
+        metadata["api_connection_result"] = connection_result
+        metadata["availability_status"] = failed_status
+        metadata["no_data_reason"] = message
+        metadata["diagnostics"] = failure_diagnostics
+        try:
+            _write_metadata(metadata_path, metadata)
+        except (MarketCacheError, OSError) as metadata_error:
+            message = f"{message} Sync metadata could not be saved: {metadata_error}"
         return _snapshot(
             existing,
             metadata,
@@ -659,6 +958,43 @@ def get_available_commodities(
     ]
 
 
+def discover_dharun_commodities(
+    *,
+    settings: MarketSettings | None = None,
+    state: str = "Madhya Pradesh",
+    client: DharunMandiClient | Any | None = None,
+) -> dict[str, Any]:
+    active_client = client or (settings or MarketSettings.from_sources()).create_client()
+    response = active_client.fetch_mandi_commodities(state=state)
+    commodities = []
+    for item in response["data"]:
+        name = item.get("commodity")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        reported_market_count = next(
+            (
+                item[key]
+                for key in ("market_count", "markets_count", "marketCount", "marketsCount")
+                if isinstance(item.get(key), int) and not isinstance(item[key], bool)
+            ),
+            None,
+        )
+        if reported_market_count is None and isinstance(item.get("markets"), list):
+            reported_market_count = len(item["markets"])
+        commodities.append(
+            {
+                "commodity": name.strip(),
+                "reported_market_count": reported_market_count,
+                "provider_record": dict(item),
+            }
+        )
+    return {
+        "state": state,
+        "commodities": commodities,
+        "source_metadata": response.get("meta", {}),
+    }
+
+
 def get_available_markets(
     *,
     state: str | None = None,
@@ -760,7 +1096,11 @@ def get_market_data_status(
     snapshot = get_market_snapshot(settings, **snapshot_options)
     return {
         "status": snapshot["status"],
+        "availability_status": snapshot["availability_status"],
         "freshness": snapshot["freshness"],
+        "api_connection_result": snapshot["api_connection_result"],
+        "diagnostics": snapshot["diagnostics"],
+        "no_data_reason": snapshot["no_data_reason"],
         "latest_observation_date": snapshot["latest_observation_date"],
         "fetched_at": snapshot["fetched_at"],
         "last_successful_sync_at": snapshot["last_successful_sync_at"],
