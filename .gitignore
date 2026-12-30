@@ -1,9 +1,14 @@
+# Python
 __pycache__/
 *.py[cod]
 .venv/
 venv/
 .pytest_cache/
+
+# Streamlit secrets
 .streamlit/secrets.toml
+
+# Market data and temporary files
 data/market/mandi_prices.csv
 data/market/sync_metadata.json
 data/market/latest.json
