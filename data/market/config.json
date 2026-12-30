@@ -1,0 +1,59 @@
+{
+  "state": "Madhya Pradesh",
+  "districts": [
+    "Indore",
+    "Ujjain",
+    "Dewas"
+  ],
+  "commodities": [
+    {
+      "name": "Soybean",
+      "aliases": [
+        "Soybean",
+        "Soyabean",
+        "सोयाबीन"
+      ],
+      "provider_terms": [
+        "Soybean",
+        "Soyabean"
+      ]
+    },
+    {
+      "name": "Wheat",
+      "aliases": [
+        "Wheat",
+        "Gehu",
+        "गेहूँ",
+        "गेहूं"
+      ],
+      "provider_terms": [
+        "Wheat"
+      ]
+    },
+    {
+      "name": "Gram",
+      "aliases": [
+        "Gram",
+        "Chana",
+        "Chickpea",
+        "चना"
+      ],
+      "provider_terms": [
+        "Gram",
+        "Chana",
+        "Bengal Gram"
+      ]
+    },
+    {
+      "name": "Garlic",
+      "aliases": [
+        "Garlic",
+        "लहसुन"
+      ],
+      "provider_terms": [
+        "Garlic"
+      ]
+    }
+  ],
+  "scope_note": "Configured query scope only; provider market names are discovered from returned official records."
+}

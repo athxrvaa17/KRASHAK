@@ -1,0 +1,4 @@
+crop,value_inr_per_quintal,unit,season,marketing_year,notification_date,source_url,verification_date,verification_status,aliases
+Soybean,5708,INR/quintal,Kharif,2026-27,2026-05-13,https://pib.gov.in/PressReleasePage.aspx?PRID=2260618,2026-12-30,verified,"Soyabean|सोयाबीन"
+Wheat,2610,INR/quintal,Rabi,2027-28,2026-09-30,https://pib.gov.in/PressReleasePage.aspx?PRID=2316941,2026-12-30,verified,"Gehu|गेहूं|गेहूँ"
+Gram,5958,INR/quintal,Rabi,2027-28,2026-09-30,https://pib.gov.in/PressReleasePage.aspx?PRID=2316941,2026-12-30,verified,"Chana|Chickpea|चना"

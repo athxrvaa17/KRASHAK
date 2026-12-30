@@ -4,3 +4,5 @@ __pycache__/
 venv/
 .pytest_cache/
 .streamlit/secrets.toml
+data/market/latest.json
+data/market/latest.json.*.tmp
