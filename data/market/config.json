@@ -1,45 +1,661 @@
 {
-  "state": "Madhya Pradesh",
-  "districts": [
-    "Indore",
-    "Ujjain",
-    "Dewas"
-  ],
-  "commodities": [
-    {
-      "name": "Soybean",
-      "aliases": [
-        "Soybean",
-        "Soyabean",
-        "सोयाबीन"
-      ]
-    },
-    {
-      "name": "Wheat",
-      "aliases": [
-        "Wheat",
-        "Gehu",
-        "गेहूँ",
-        "गेहूं"
-      ]
-    },
-    {
-      "name": "Gram",
-      "aliases": [
-        "Gram",
-        "Chana",
-        "Chickpea",
-        "चना"
-      ]
-    },
-    {
-      "name": "Garlic",
-      "aliases": [
-        "Garlic",
-        "Lahsun",
-        "लहसुन"
-      ]
-    }
-  ],
-  "scope_note": "Configured crop and district filters only. Dharun commodity names and market names are accepted only when returned by its API; this file does not assert local availability."
+    "state":  "Madhya Pradesh",
+    "districts":  [
+                      "Indore",
+                      "Ujjain",
+                      "Dewas",
+                      "Khargone",
+                      "Khandwa"
+                  ],
+    "markets":  {
+                    "Khargone":  [
+                                      "Bhikangaon",
+                                      "Bedia",
+                                      "Segaon",
+                                      "Sanawad",
+                                      "Badwaha",
+                                      "Kasrawad",
+                                      "Karhi"
+                                  ]
+                },
+    "commodities":  [
+                        {
+                            "name":  "Absinthe",
+                            "aliases":  [
+                                            "Absinthe"
+                                        ]
+                        },
+                        {
+                            "name":  "Ajwan",
+                            "aliases":  [
+                                            "Ajwan"
+                                        ]
+                        },
+                        {
+                            "name":  "Akarkara",
+                            "aliases":  [
+                                            "Akarkara"
+                                        ]
+                        },
+                        {
+                            "name":  "Amla(Nelli Kai)",
+                            "aliases":  [
+                                            "Amla(Nelli Kai)"
+                                        ]
+                        },
+                        {
+                            "name":  "Apple",
+                            "aliases":  [
+                                            "Apple"
+                                        ]
+                        },
+                        {
+                            "name":  "Asalia",
+                            "aliases":  [
+                                            "Asalia"
+                                        ]
+                        },
+                        {
+                            "name":  "Ashwagandha",
+                            "aliases":  [
+                                            "Ashwagandha"
+                                        ]
+                        },
+                        {
+                            "name":  "Bajra(Pearl Millet/Cumbu)",
+                            "aliases":  [
+                                            "Bajra(Pearl Millet/Cumbu)"
+                                        ]
+                        },
+                        {
+                            "name":  "Banana",
+                            "aliases":  [
+                                            "Banana"
+                                        ]
+                        },
+                        {
+                            "name":  "Barley(Jau)",
+                            "aliases":  [
+                                            "Barley(Jau)"
+                                        ]
+                        },
+                        {
+                            "name":  "Beetroot",
+                            "aliases":  [
+                                            "Beetroot"
+                                        ]
+                        },
+                        {
+                            "name":  "Behada",
+                            "aliases":  [
+                                            "Behada"
+                                        ]
+                        },
+                        {
+                            "name":  "Bengal Gram(Gram)(Whole)",
+                            "aliases":  [
+                                            "Bengal Gram(Gram)(Whole)"
+                                        ]
+                        },
+                        {
+                            "name":  "Ber(Zizyphus/Borehannu)",
+                            "aliases":  [
+                                            "Ber(Zizyphus/Borehannu)"
+                                        ]
+                        },
+                        {
+                            "name":  "Bhindi(Ladies Finger)",
+                            "aliases":  [
+                                            "Bhindi(Ladies Finger)"
+                                        ]
+                        },
+                        {
+                            "name":  "Bitter gourd",
+                            "aliases":  [
+                                            "Bitter gourd"
+                                        ]
+                        },
+                        {
+                            "name":  "Black Gram(Urd Beans)(Whole)",
+                            "aliases":  [
+                                            "Black Gram(Urd Beans)(Whole)"
+                                        ]
+                        },
+                        {
+                            "name":  "Bottle gourd",
+                            "aliases":  [
+                                            "Bottle gourd"
+                                        ]
+                        },
+                        {
+                            "name":  "Brinjal",
+                            "aliases":  [
+                                            "Brinjal"
+                                        ]
+                        },
+                        {
+                            "name":  "Brocoli",
+                            "aliases":  [
+                                            "Brocoli"
+                                        ]
+                        },
+                        {
+                            "name":  "Cabbage",
+                            "aliases":  [
+                                            "Cabbage"
+                                        ]
+                        },
+                        {
+                            "name":  "Capsicum",
+                            "aliases":  [
+                                            "Capsicum"
+                                        ]
+                        },
+                        {
+                            "name":  "Carrot",
+                            "aliases":  [
+                                            "Carrot"
+                                        ]
+                        },
+                        {
+                            "name":  "Castor Seed",
+                            "aliases":  [
+                                            "Castor Seed"
+                                        ]
+                        },
+                        {
+                            "name":  "Cauliflower",
+                            "aliases":  [
+                                            "Cauliflower"
+                                        ]
+                        },
+                        {
+                            "name":  "Chena",
+                            "aliases":  [
+                                            "Chena"
+                                        ]
+                        },
+                        {
+                            "name":  "Chiaseeds",
+                            "aliases":  [
+                                            "Chiaseeds"
+                                        ]
+                        },
+                        {
+                            "name":  "Chikoos(Sapota)",
+                            "aliases":  [
+                                            "Chikoos(Sapota)"
+                                        ]
+                        },
+                        {
+                            "name":  "Chili Red",
+                            "aliases":  [
+                                            "Chili Red"
+                                        ]
+                        },
+                        {
+                            "name":  "Coriander(Leaves)",
+                            "aliases":  [
+                                            "Coriander(Leaves)"
+                                        ]
+                        },
+                        {
+                            "name":  "Corriander seed",
+                            "aliases":  [
+                                            "Corriander seed"
+                                        ]
+                        },
+                        {
+                            "name":  "Cotton",
+                            "aliases":  [
+                                            "Cotton"
+                                        ]
+                        },
+                        {
+                            "name":  "Cowpea(Veg)",
+                            "aliases":  [
+                                            "Cowpea(Veg)"
+                                        ]
+                        },
+                        {
+                            "name":  "Cucumbar(Kheera)",
+                            "aliases":  [
+                                            "Cucumbar(Kheera)"
+                                        ]
+                        },
+                        {
+                            "name":  "Drumstick",
+                            "aliases":  [
+                                            "Drumstick"
+                                        ]
+                        },
+                        {
+                            "name":  "Field Pea",
+                            "aliases":  [
+                                            "Field Pea"
+                                        ]
+                        },
+                        {
+                            "name":  "Garlic",
+                            "aliases":  [
+                                            "Garlic"
+                                        ]
+                        },
+                        {
+                            "name":  "Ginger(Dry)",
+                            "aliases":  [
+                                            "Ginger(Dry)"
+                                        ]
+                        },
+                        {
+                            "name":  "Ginger(Green)",
+                            "aliases":  [
+                                            "Ginger(Green)"
+                                        ]
+                        },
+                        {
+                            "name":  "Gokhru",
+                            "aliases":  [
+                                            "Gokhru"
+                                        ]
+                        },
+                        {
+                            "name":  "Green Chilli",
+                            "aliases":  [
+                                            "Green Chilli"
+                                        ]
+                        },
+                        {
+                            "name":  "Green Gram(Moong)(Whole)",
+                            "aliases":  [
+                                            "Green Gram(Moong)(Whole)"
+                                        ]
+                        },
+                        {
+                            "name":  "Green Peas",
+                            "aliases":  [
+                                            "Green Peas"
+                                        ]
+                        },
+                        {
+                            "name":  "Groundnut",
+                            "aliases":  [
+                                            "Groundnut"
+                                        ]
+                        },
+                        {
+                            "name":  "Guar",
+                            "aliases":  [
+                                            "Guar"
+                                        ]
+                        },
+                        {
+                            "name":  "Guava",
+                            "aliases":  [
+                                            "Guava"
+                                        ]
+                        },
+                        {
+                            "name":  "Gur(Jaggery)",
+                            "aliases":  [
+                                            "Gur(Jaggery)"
+                                        ]
+                        },
+                        {
+                            "name":  "Heena",
+                            "aliases":  [
+                                            "Heena"
+                                        ]
+                        },
+                        {
+                            "name":  "Indian Beans(Seam)",
+                            "aliases":  [
+                                            "Indian Beans(Seam)"
+                                        ]
+                        },
+                        {
+                            "name":  "Isabgul(Psyllium)",
+                            "aliases":  [
+                                            "Isabgul(Psyllium)"
+                                        ]
+                        },
+                        {
+                            "name":  "Jack Fruit(Ripe)",
+                            "aliases":  [
+                                            "Jack Fruit(Ripe)"
+                                        ]
+                        },
+                        {
+                            "name":  "Jowar(Sorghum)",
+                            "aliases":  [
+                                            "Jowar(Sorghum)"
+                                        ]
+                        },
+                        {
+                            "name":  "Kabuli Chana(Chickpeas-White)",
+                            "aliases":  [
+                                            "Kabuli Chana(Chickpeas-White)"
+                                        ]
+                        },
+                        {
+                            "name":  "Kaunch",
+                            "aliases":  [
+                                            "Kaunch"
+                                        ]
+                        },
+                        {
+                            "name":  "Kodo Millet(Varagu)",
+                            "aliases":  [
+                                            "Kodo Millet(Varagu)"
+                                        ]
+                        },
+                        {
+                            "name":  "Kutki",
+                            "aliases":  [
+                                            "Kutki"
+                                        ]
+                        },
+                        {
+                            "name":  "Ladies Finger",
+                            "aliases":  [
+                                            "Ladies Finger"
+                                        ]
+                        },
+                        {
+                            "name":  "Lak(Teora)",
+                            "aliases":  [
+                                            "Lak(Teora)"
+                                        ]
+                        },
+                        {
+                            "name":  "Lemon",
+                            "aliases":  [
+                                            "Lemon"
+                                        ]
+                        },
+                        {
+                            "name":  "Lentil(Masur)(Whole)",
+                            "aliases":  [
+                                            "Lentil(Masur)(Whole)"
+                                        ]
+                        },
+                        {
+                            "name":  "Linseed",
+                            "aliases":  [
+                                            "Linseed"
+                                        ]
+                        },
+                        {
+                            "name":  "Maize",
+                            "aliases":  [
+                                            "Maize"
+                                        ]
+                        },
+                        {
+                            "name":  "Methi Seeds",
+                            "aliases":  [
+                                            "Methi Seeds"
+                                        ]
+                        },
+                        {
+                            "name":  "Methi(Leaves)",
+                            "aliases":  [
+                                            "Methi(Leaves)"
+                                        ]
+                        },
+                        {
+                            "name":  "Mousambi(Sweet Lime)",
+                            "aliases":  [
+                                            "Mousambi(Sweet Lime)"
+                                        ]
+                        },
+                        {
+                            "name":  "Muesli",
+                            "aliases":  [
+                                            "Muesli"
+                                        ]
+                        },
+                        {
+                            "name":  "Mustard",
+                            "aliases":  [
+                                            "Mustard"
+                                        ]
+                        },
+                        {
+                            "name":  "Niger Seed(Ramtil)",
+                            "aliases":  [
+                                            "Niger Seed(Ramtil)"
+                                        ]
+                        },
+                        {
+                            "name":  "Onion",
+                            "aliases":  [
+                                            "Onion"
+                                        ]
+                        },
+                        {
+                            "name":  "Orange",
+                            "aliases":  [
+                                            "Orange"
+                                        ]
+                        },
+                        {
+                            "name":  "Other green and fresh vegetables",
+                            "aliases":  [
+                                            "Other green and fresh vegetables"
+                                        ]
+                        },
+                        {
+                            "name":  "Paddy(Common)",
+                            "aliases":  [
+                                            "Paddy(Common)"
+                                        ]
+                        },
+                        {
+                            "name":  "Papaya",
+                            "aliases":  [
+                                            "Papaya"
+                                        ]
+                        },
+                        {
+                            "name":  "Pea Pod/Pea Cod/हरी मटर",
+                            "aliases":  [
+                                            "Pea Pod/Pea Cod/हरी मटर"
+                                        ]
+                        },
+                        {
+                            "name":  "Peas Wet",
+                            "aliases":  [
+                                            "Peas Wet"
+                                        ]
+                        },
+                        {
+                            "name":  "Pineapple",
+                            "aliases":  [
+                                            "Pineapple"
+                                        ]
+                        },
+                        {
+                            "name":  "Pomegranate",
+                            "aliases":  [
+                                            "Pomegranate"
+                                        ]
+                        },
+                        {
+                            "name":  "Potato",
+                            "aliases":  [
+                                            "Potato"
+                                        ]
+                        },
+                        {
+                            "name":  "Pumpkin",
+                            "aliases":  [
+                                            "Pumpkin"
+                                        ]
+                        },
+                        {
+                            "name":  "Pupadia",
+                            "aliases":  [
+                                            "Pupadia"
+                                        ]
+                        },
+                        {
+                            "name":  "Quinoa",
+                            "aliases":  [
+                                            "Quinoa"
+                                        ]
+                        },
+                        {
+                            "name":  "Raddish",
+                            "aliases":  [
+                                            "Raddish"
+                                        ]
+                        },
+                        {
+                            "name":  "Red gram/Arhar/Tur(whole)",
+                            "aliases":  [
+                                            "Red gram/Arhar/Tur(whole)"
+                                        ]
+                        },
+                        {
+                            "name":  "Ridgeguard(Tori)",
+                            "aliases":  [
+                                            "Ridgeguard(Tori)"
+                                        ]
+                        },
+                        {
+                            "name":  "Round gourd",
+                            "aliases":  [
+                                            "Round gourd"
+                                        ]
+                        },
+                        {
+                            "name":  "Safflower",
+                            "aliases":  [
+                                            "Safflower"
+                                        ]
+                        },
+                        {
+                            "name":  "Same/Savi",
+                            "aliases":  [
+                                            "Same/Savi"
+                                        ]
+                        },
+                        {
+                            "name":  "Sem",
+                            "aliases":  [
+                                            "Sem"
+                                        ]
+                        },
+                        {
+                            "name":  "Sesamum(Sesame,Gingelly,Til)",
+                            "aliases":  [
+                                            "Sesamum(Sesame,Gingelly,Til)"
+                                        ]
+                        },
+                        {
+                            "name":  "Soyabean",
+                            "aliases":  [
+                                            "Soyabean"
+                                        ]
+                        },
+                        {
+                            "name":  "Spinach",
+                            "aliases":  [
+                                            "Spinach"
+                                        ]
+                        },
+                        {
+                            "name":  "Sponge gourd",
+                            "aliases":  [
+                                            "Sponge gourd"
+                                        ]
+                        },
+                        {
+                            "name":  "Sunflower/Sunflower Seed",
+                            "aliases":  [
+                                            "Sunflower/Sunflower Seed"
+                                        ]
+                        },
+                        {
+                            "name":  "Sweet Potato",
+                            "aliases":  [
+                                            "Sweet Potato"
+                                        ]
+                        },
+                        {
+                            "name":  "Taramira",
+                            "aliases":  [
+                                            "Taramira"
+                                        ]
+                        },
+                        {
+                            "name":  "Taro (Arvi) Leaves",
+                            "aliases":  [
+                                            "Taro (Arvi) Leaves"
+                                        ]
+                        },
+                        {
+                            "name":  "Tomato",
+                            "aliases":  [
+                                            "Tomato"
+                                        ]
+                        },
+                        {
+                            "name":  "Water Melon",
+                            "aliases":  [
+                                            "Water Melon"
+                                        ]
+                        },
+                        {
+                            "name":  "Water chestnut",
+                            "aliases":  [
+                                            "Water chestnut"
+                                        ]
+                        },
+                        {
+                            "name":  "Wheat",
+                            "aliases":  [
+                                            "Wheat"
+                                        ]
+                        },
+                        {
+                            "name":  "basil",
+                            "aliases":  [
+                                            "basil"
+                                        ]
+                        },
+                        {
+                            "name":  "buttery",
+                            "aliases":  [
+                                            "buttery"
+                                        ]
+                        },
+                        {
+                            "name":  "dried mango",
+                            "aliases":  [
+                                            "dried mango"
+                                        ]
+                        },
+                        {
+                            "name":  "nigella",
+                            "aliases":  [
+                                            "nigella"
+                                        ]
+                        },
+                        {
+                            "name":  "nigella seeds",
+                            "aliases":  [
+                                            "nigella seeds"
+                                        ]
+                        },
+                        {
+                            "name":  "poppy seeds",
+                            "aliases":  [
+                                            "poppy seeds"
+                                        ]
+                        }
+                    ],
+    "scope_note":  "Configured MP districts and Dharun commodity labels. A provider listing does not guarantee that every market reports a price each day.",
+    "historical_lookup_enabled":  false
 }

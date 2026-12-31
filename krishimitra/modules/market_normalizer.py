@@ -7,6 +7,9 @@ from typing import Any, Mapping
 
 
 CROP_ALIASES = {
+    "Cotton": ("cotton",),
+    "Green Chilli": ("green chilli", "green chili"),
+    "Red Chilli": ("chili red", "chilli red", "red chili", "red chilli"),
     "Soybean": ("soybean", "soyabean", "सोयाबीन"),
     "Wheat": ("wheat", "gehu", "गेहूं", "गेहूँ"),
     "Gram": ("gram", "chana", "chickpea", "bengal gram", "चना"),
@@ -17,6 +20,9 @@ DISTRICT_ALIASES = {
     "indore": "Indore",
     "ujjain": "Ujjain",
     "dewas": "Dewas",
+    "khargoan": "Khargone",
+    "west nimar": "Khargone",
+    "east nimar": "Khandwa",
 }
 
 
@@ -29,10 +35,19 @@ _CROP_LOOKUP = {
     for canonical, aliases in CROP_ALIASES.items()
     for alias in (canonical, *aliases)
 }
+_CROP_LOOKUP[_key("Bengal Gram(Gram)(Whole)")] = "Gram"
 
 
 def canonical_crop(value: Any) -> str | None:
     return _CROP_LOOKUP.get(_key(value))
+
+
+def market_crop_name(value: Any) -> str | None:
+    """Canonicalize known crops and preserve exact provider labels for others."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    return canonical_crop(text) or text
 
 
 def canonical_district(value: Any, allowed_districts: list[str]) -> str | None:
@@ -123,9 +138,9 @@ def normalize_market_records(
     source_metadata: Mapping[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     commodity_names = {
-        canonical_crop(name)
-        for name in allowed_commodities
-        if canonical_crop(name) is not None
+        name
+        for value in allowed_commodities
+        if (name := market_crop_name(value)) is not None
     }
     normalized = []
     seen = set()
@@ -136,7 +151,7 @@ def normalize_market_records(
             invalid_count += 1
             continue
         try:
-            crop = canonical_crop(row.get("commodity") or row.get("crop"))
+            crop = market_crop_name(row.get("commodity") or row.get("crop"))
             district = canonical_district(row.get("district"), allowed_districts)
             market = str(row.get("market") or row.get("market_name") or "").strip()
             raw_state = str(row.get("state") or expected_state or "").strip()

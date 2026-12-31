@@ -20,7 +20,7 @@ def main() -> int:
         "sync_result": result.get("sync_result"),
         "error": result.get("error"),
     }
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    print(json.dumps(summary, ensure_ascii=True, indent=2))
     return 1 if result.get("error") else 0
 
 

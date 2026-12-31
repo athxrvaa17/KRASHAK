@@ -1,6 +1,31 @@
 [theme]
 base = "light"
-primaryColor = "#2f7650"
-backgroundColor = "#ffffff"
-secondaryBackgroundColor = "#f3f8f0"
-textColor = "#1f2933"
+primaryColor = "#2B5D43"
+backgroundColor = "#FAF9F5"
+secondaryBackgroundColor = "#EFF2EC"
+textColor = "#242D26"
+linkColor = "#28573E"
+borderColor = "#D8DED6"
+font = "sans-serif"
+headingFont = "serif"
+headingFontSizes = ["34px", "25px", "20px", "17px", "15px", "13px"]
+headingFontWeights = [600, 600, 600, 600, 500, 500]
+metricValueFontSize = "1.9rem"
+metricValueFontWeight = 600
+baseRadius = "medium"
+buttonRadius = "medium"
+showWidgetBorder = true
+paddingTop = "1.25rem"
+paddingBottom = "2.5rem"
+chartCategoricalColors = ["#2B5D43", "#A46E3C", "#527D85", "#7B875A", "#8A6472", "#B08D52"]
+dataframeBorderColor = "#D8DED6"
+dataframeHeaderBackgroundColor = "#E8EDE6"
+dataframeHeaderTextColor = "#344238"
+
+[theme.sidebar]
+backgroundColor = "#F0F2EC"
+secondaryBackgroundColor = "#E6EBE3"
+textColor = "#242D26"
+linkColor = "#28573E"
+borderColor = "#D5DCD2"
+primaryColor = "#2B5D43"

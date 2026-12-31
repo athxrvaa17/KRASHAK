@@ -23,12 +23,13 @@ from krishimitra.modules.market_service import (
     MarketSettings,
     compare_mandi_price_with_msp,
     discover_dharun_commodities,
+    get_available_crops_by_district,
     get_market_snapshot,
     latest_market_quote,
     load_market_config,
     refresh_market_prices,
 )
-from krishimitra.modules.market_normalizer import canonical_crop
+from krishimitra.modules.market_normalizer import canonical_crop, market_crop_name
 from krishimitra.modules.msp import load_msp_records
 from krishimitra.modules.machinery import filter_machinery
 from krishimitra.modules.regional import (
@@ -59,6 +60,22 @@ from krishimitra.modules.units import (
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data" / "sample"
+ALL_AVAILABLE_CROPS = "All available crops"
+
+
+def _reset_mandi_crop_selection() -> None:
+    """Clear the crop widget whenever its district parent changes."""
+    st.session_state["mandi_crop"] = None
+
+
+def _mandi_crop_selection_for_options(
+    current_crop: str | None, available_crops: list[str]
+) -> str | None:
+    """Keep a still-valid choice or fall back to the district's available set."""
+    options = {ALL_AVAILABLE_CROPS, *available_crops}
+    if current_crop in options:
+        return current_crop
+    return ALL_AVAILABLE_CROPS if available_crops else None
 
 
 @st.cache_data
@@ -153,7 +170,7 @@ def _market_quotes(records: list[dict], crop: str) -> list[dict]:
     matches = [
         row
         for row in records
-        if canonical_crop(row.get("commodity") or row.get("crop")) == canonical_crop(crop)
+        if market_crop_name(row.get("commodity") or row.get("crop")) == market_crop_name(crop)
     ]
     market_keys = sorted(
         {(row["district"], row["market"]) for row in matches},
@@ -292,7 +309,7 @@ def render_area_input(label: str, *, key_prefix: str, default_value: float) -> f
 
 
 def render_crop_tab(crops: pd.DataFrame) -> None:
-    st.subheader("1. Start with your farm")
+    st.subheader("Farm profile")
     st.caption("Rule-based demo profile. Crop ranges and recommendations are illustrative, not verified agronomic guidance.")
     saved_profiles = st.session_state.district_soil_profiles
     st.selectbox(
@@ -527,7 +544,7 @@ def render_profit_tab(
     market_snapshot: dict,
     msp_records: list[dict],
 ) -> None:
-    st.subheader("Transparent gross-margin simulator")
+    st.subheader("Profit scenario")
     crop_names = crops["crop"].tolist()
     if not crop_names:
         st.info("Add crop assumptions to the sample catalog to use this simulator.")
@@ -562,10 +579,10 @@ def render_profit_tab(
             key="profit_market_quote",
         )
         quote = quote_labels[selected_quote]
-        use_market_quote = st.radio(
+        use_market_quote = st.segmented_control(
             "Price basis",
             ["Dharun mandi modal price", "Farmer-provided manual price scenario"],
-            horizontal=True,
+            default="Dharun mandi modal price",
             key="profit_price_basis",
         )
     else:
@@ -633,8 +650,12 @@ def render_mandi_tab(
     settings: MarketSettings,
     market_config: dict,
 ) -> dict:
-    st.subheader("Dharun India mandi market observations")
-    if st.button("🔄 Refresh Prices Now", key="refresh_dharun_market_prices"):
+    st.subheader("Mandi prices")
+    if st.button(
+        "Refresh prices",
+        icon=":material/refresh:",
+        key="refresh_dharun_market_prices",
+    ):
         try:
             with st.spinner("Fetching the latest available records from Dharun India API…"):
                 market_snapshot = refresh_market_prices(settings)
@@ -701,7 +722,9 @@ def render_mandi_tab(
             st.caption(
                 f"API connection: {diagnostics.get('api_connection_result', 'not recorded')} · "
                 f"requested {diagnostics.get('requested_commodity_count', 0)} commodities across "
-                f"{diagnostics.get('requested_district_count', 0)} districts."
+                f"{diagnostics.get('requested_district_count', 0)} districts using "
+                f"{len(diagnostics.get('district_queries', []))} provider district names; "
+                f"also queried {len(diagnostics.get('market_queries', []))} named markets."
             )
             count_columns = st.columns(4)
             count_columns[0].metric("Received", diagnostics.get("received_record_count", 0))
@@ -762,22 +785,69 @@ def render_mandi_tab(
                 st.info("Dharun returned no commodity names for Madhya Pradesh.")
 
     state = st.selectbox("State", [market_config["state"]], key="mandi_state")
-    district_options = ["All districts", *sorted(set(market_config["districts"]))]
-    crop_options = [
-        "All crops",
-        *[item["name"] for item in market_config["commodities"]],
+    district_options = [
+        "Select a district",
+        *sorted(set(market_config["districts"]), key=str.casefold),
     ]
+    if st.session_state.get("mandi_district") not in district_options:
+        st.session_state["mandi_district"] = district_options[0]
     filter_columns = st.columns(4)
     district = filter_columns[0].selectbox(
-        "District", district_options, key="mandi_district"
+        "District",
+        district_options,
+        key="mandi_district",
+        on_change=_reset_mandi_crop_selection,
     )
-    crop = filter_columns[1].selectbox("Crop", crop_options, key="mandi_crop")
+
+    available_crops: list[str] = []
+    crop_availability_error: Exception | None = None
+    if district != "Select a district":
+        try:
+            with st.spinner("Loading crops with available prices for this district…"):
+                available_crops = get_available_crops_by_district(
+                    district,
+                    records=records,
+                )
+        except (MarketCacheError, OSError, TypeError, ValueError) as error:
+            crop_availability_error = error
+
+    crop_options = [ALL_AVAILABLE_CROPS, *available_crops]
+    if available_crops:
+        st.session_state["mandi_crop"] = _mandi_crop_selection_for_options(
+            st.session_state.get("mandi_crop"), available_crops
+        )
+        crop = filter_columns[1].selectbox(
+            "Crop", crop_options, key="mandi_crop"
+        )
+    else:
+        st.session_state["mandi_crop"] = None
+        filter_columns[1].selectbox(
+            "Crop",
+            [],
+            index=None,
+            placeholder=(
+                "No available crops"
+                if district != "Select a district"
+                else "Select a district first"
+            ),
+            disabled=True,
+            key="mandi_crop",
+        )
+        if crop_availability_error is not None:
+            st.error(f"Could not load crop availability: {crop_availability_error}")
+        elif district == "Select a district":
+            st.caption("Select a district to see crops with available prices.")
+        else:
+            st.info("No crops with available price data for this district.")
+        crop = None
+
     matching = [
         row
         for row in records
         if row["state"] == state
-        and (district == "All districts" or row["district"] == district)
-        and (crop == "All crops" or row["crop"] == crop)
+        and district != "Select a district"
+        and row["district"] == district
+        and (crop == ALL_AVAILABLE_CROPS or row["crop"] == crop)
     ]
     market_options = [
         "All markets",
@@ -829,7 +899,8 @@ def render_mandi_tab(
             f"arrival/report date {format_indian_date(latest['arrival_date'])} · "
             f"fetched {_format_market_timestamp(latest['fetched_at'])} · {latest['source']}"
         )
-        if crop != "All crops":
+        st.caption(f"Selected variety: {latest.get('variety') or 'Not reported'}")
+        if crop not in {None, ALL_AVAILABLE_CROPS}:
             _render_msp_reference(crop, msp_records)
             _render_msp_comparison(
                 crop,
@@ -852,6 +923,7 @@ def render_mandi_tab(
                 "max_price_inr_per_quintal",
                 "market",
                 "commodity",
+                "variety",
                 "source",
             ]
         ].copy()
@@ -870,18 +942,12 @@ def render_mandi_tab(
                 f"{stats.get('invalid_count', 0)} invalid/out-of-scope rows skipped."
             )
     else:
-        available = market_snapshot.get("available_commodities", [])
-        if available:
-            st.caption(
-                "Commodity names currently reported by Dharun for this state: "
-                + ", ".join(available)
-            )
-        if records:
+        if records and available_crops:
             st.info(
                 "No stored Dharun records match the selected filters. Choose another district, "
                 "crop, market, or arrival date."
             )
-        else:
+        elif not records and district == "Select a district":
             no_data_reason = market_snapshot.get("no_data_reason") or (
                 "No validated Dharun market records are currently stored."
             )
@@ -950,10 +1016,10 @@ def render_sell_store_tab(
             key="sell_market_quote",
         )
         quote = quote_labels[selected_quote]
-        price_basis = st.radio(
+        price_basis = st.segmented_control(
             "Current price basis",
             ["Dharun mandi modal price", "Farmer-provided local quote"],
-            horizontal=True,
+            default="Dharun mandi modal price",
             key="sell_price_basis",
         )
     else:
@@ -991,7 +1057,7 @@ def render_sell_store_tab(
     history = [
         row
         for row in records
-        if canonical_crop(row.get("commodity") or row.get("crop")) == canonical_crop(crop)
+        if market_crop_name(row.get("commodity") or row.get("crop")) == market_crop_name(crop)
     ]
     if history:
         history_frame = pd.DataFrame(history).sort_values("arrival_date")
@@ -1072,7 +1138,7 @@ def render_storage_tab(warehouses: pd.DataFrame) -> None:
 
 
 def render_health_tab() -> None:
-    st.subheader("Crop-health symptom guide")
+    st.subheader("Crop-health guide")
     st.warning(
         "Not a diagnosis. This demo cannot identify disease or prescribe treatment. "
         "For crop loss or chemical decisions, contact a qualified local agriculture officer/KVK."
@@ -1086,7 +1152,7 @@ def render_health_tab() -> None:
 
 
 def render_schemes_tab(schemes: pd.DataFrame) -> None:
-    st.subheader("Schemes & insurance — verification checklist")
+    st.subheader("Schemes & insurance")
     st.warning("This catalog contains placeholders, not real scheme listings or eligibility decisions.")
     focus = st.selectbox("What are you exploring?", ["All", "Insurance", "Input support", "Credit", "Equipment"])
     filtered = schemes if focus == "All" else schemes[schemes["category"] == focus]
@@ -1106,7 +1172,7 @@ def render_schemes_tab(schemes: pd.DataFrame) -> None:
 
 
 def render_machinery_tab(machinery: pd.DataFrame) -> None:
-    st.subheader("Machinery listings & request preview")
+    st.subheader("Machinery")
     st.caption("Listings and rates are illustrative. Submitting the form does not contact a provider or reserve equipment.")
     district = st.selectbox("Service district", sorted(machinery["district"].unique()), key="machine_district")
     filtered = filter_machinery(machinery.to_dict("records"), district=district)
@@ -1135,14 +1201,19 @@ def render_machinery_tab(machinery: pd.DataFrame) -> None:
 
 
 def render_finance_tab() -> None:
-    st.subheader("Farm cash-flow snapshot")
+    st.subheader("Farm cash flow")
     st.caption("Sample transactions are illustrative. New entries stay in this browser session only.")
     with st.form("finance_entry"):
         col1, col2, col3 = st.columns(3)
         label = col1.text_input("Description", placeholder="e.g., Seed purchase")
         category = col2.selectbox("Category", ["Crop sales", "Inputs", "Labor", "Transport", "Other"])
         amount = col3.number_input("Amount (₹)", min_value=1.0, value=1000.0, step=100.0)
-        kind = st.radio("Entry type", ["Income", "Expense"], horizontal=True)
+        kind = st.segmented_control(
+            "Entry type",
+            ["Income", "Expense"],
+            default="Income",
+            key="finance_entry_type",
+        )
         added = st.form_submit_button("Add demo transaction")
     if added:
         if not label.strip():
@@ -1176,7 +1247,7 @@ def render_finance_tab() -> None:
 
 
 def render_regional_standards_tab(crops: pd.DataFrame) -> None:
-    st.subheader("Units, Indian formats & agricultural terminology")
+    st.subheader("Units & regional standards")
     st.caption(
         "Conversion outputs are calculated from the entered numeric values. "
         "Formats change presentation only; stored calculations remain numeric."
@@ -1357,32 +1428,15 @@ def render_regional_standards_tab(crops: pd.DataFrame) -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title="KrishiMitra | Farm decisions", page_icon="🌱", layout="wide")
+    st.set_page_config(page_title="KrishiMitra | Farm decisions", page_icon=":material/agriculture:", layout="wide")
     _init_state()
-    st.markdown(
-        """
-        <style>
-        .stApp { background: linear-gradient(180deg, #f3f8f0 0, #ffffff 330px); }
-        .block-container { max-width: 1240px; padding-top: 2rem; }
-        .hero { padding: 1.6rem 1.8rem; border-radius: 20px; color: #f7fff3;
-                background: linear-gradient(120deg, #163b2a, #2f7650); margin-bottom: 1rem; }
-        .hero h1 { margin: 0; font-size: 2.15rem; }
-        .hero p { margin: .5rem 0 0; opacity: .9; }
-        div[data-testid="stMetric"] { background: #f6faf4; border: 1px solid #e2ecdf;
-          padding: 12px 16px; border-radius: 14px; }
-        div[data-testid="stTabs"] button { font-weight: 600; }
-        </style>
-        <div class="hero">
-          <h1>🌱 KrishiMitra</h1>
-          <p>Clearer farm decisions, one step at a time · Transparent demo assumptions and sourced market data</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    st.info(
-        "Catalog yields, costs, facilities, machinery and ledger examples are illustrative. "
-        "Official mandi prices are shown separately with provider and fetch-time labels when configured."
-    )
+    st.title("KrishiMitra", icon=":material/agriculture:")
+    st.caption("Farm decisions for Madhya Pradesh, with assumptions and sources in view.")
+    with st.expander("About this prototype", icon=":material/info:"):
+        st.write(
+            "Crop assumptions and sample listings are illustrative. Mandi observations come from "
+            "Dharun and include their report date. Verify prices and agronomic decisions locally."
+        )
     try:
         settings = _market_settings()
     except ValueError as error:
@@ -1406,12 +1460,26 @@ def main() -> None:
     if crop_data["reference_status"].isna().any():
         raise ValueError("Every crop needs an agronomy reference row, including its provenance status.")
     mandi_data = read_csv("mandi_prices.csv")
-    tabs = st.tabs([
-        "Crop & farm", "Profit simulator", "Mandi prices", "Sell or store",
-        "Storage", "Crop health", "Schemes", "Machinery", "Finance",
-        "Units & regional",
-    ])
-    with tabs[2]:
+    farm_tab, economics_tab, mandi_tab, services_tab, tools_tab = st.tabs(
+        [
+            ":material/agriculture: Farm plan",
+            ":material/payments: Economics",
+            ":material/storefront: Mandi",
+            ":material/handyman: Services",
+            ":material/receipt_long: Finance & tools",
+        ]
+    )
+    with farm_tab:
+        render_crop_tab(crop_data)
+    with economics_tab:
+        economics_views = st.tabs(["Profit scenario", "Sell or store", "Storage"])
+        with economics_views[0]:
+            render_profit_tab(crop_data, market_snapshot, msp_records)
+        with economics_views[1]:
+            render_sell_store_tab(market_snapshot, market_config, msp_records)
+        with economics_views[2]:
+            render_storage_tab(read_csv("storage_facilities.csv"))
+    with mandi_tab:
         market_snapshot = render_mandi_tab(
             market_snapshot,
             mandi_data,
@@ -1419,41 +1487,39 @@ def main() -> None:
             settings,
             market_config,
         )
+    with services_tab:
+        service_views = st.tabs(["Crop health", "Schemes", "Machinery"])
+        with service_views[0]:
+            render_health_tab()
+        with service_views[1]:
+            render_schemes_tab(read_csv("scheme_placeholders.csv"))
+        with service_views[2]:
+            render_machinery_tab(read_csv("machinery_listings.csv"))
+    with tools_tab:
+        utility_views = st.tabs(["Farm ledger", "Units & regional"])
+        with utility_views[0]:
+            render_finance_tab()
+        with utility_views[1]:
+            render_regional_standards_tab(crop_data)
     with st.sidebar:
-        st.subheader("Market data")
-        st.caption(
-            f"Dharun India API · {market_snapshot['availability_status']} · "
-            f"data freshness {market_snapshot['freshness']}"
-        )
+        st.subheader("Market data", icon=":material/cloud_sync:")
+        status = market_snapshot["availability_status"]
+        status_color = {
+            "API_CONNECTED_DATA_AVAILABLE": "green",
+            "API_CONNECTED_NO_MATCHING_DATA": "orange",
+            "API_UNREACHABLE": "red",
+            "API_ERROR": "red",
+            "STORED_DATA_STALE": "orange",
+        }.get(status, "gray")
+        st.badge(status, color=status_color)
+        st.caption(f"Freshness: {market_snapshot['freshness']}")
         if market_snapshot.get("error"):
-            st.caption("Refresh issue; see the Mandi prices tab for details.")
+            st.warning(market_snapshot["error"], title="Market data issue")
         elif market_snapshot.get("records"):
-            st.success(
-                f"{len(market_snapshot['records'])} validated Dharun records available."
-            )
+            st.caption(f"{len(market_snapshot['records'])} validated observations stored")
         else:
-            st.caption("No validated Dharun mandi records are currently stored.")
-    with tabs[0]:
-        render_crop_tab(crop_data)
-    with tabs[1]:
-        render_profit_tab(crop_data, market_snapshot, msp_records)
-    with tabs[3]:
-        render_sell_store_tab(market_snapshot, market_config, msp_records)
-    with tabs[4]:
-        render_storage_tab(read_csv("storage_facilities.csv"))
-    with tabs[5]:
-        render_health_tab()
-    with tabs[6]:
-        render_schemes_tab(read_csv("scheme_placeholders.csv"))
-    with tabs[7]:
-        render_machinery_tab(read_csv("machinery_listings.csv"))
-    with tabs[8]:
-        render_finance_tab()
-    with tabs[9]:
-        render_regional_standards_tab(crop_data)
-    st.divider()
-    st.caption("Prototype only · Validate agronomic and commercial decisions with trusted local experts.")
-
+            st.caption("No validated mandi observations are stored yet.")
+    st.caption("Prototype only · Confirm local conditions and current prices before acting.")
 
 if __name__ == "__main__":
     main()
