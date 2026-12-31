@@ -733,6 +733,22 @@ def render_mandi_tab(
             count_columns[3].metric("Stored", diagnostics.get("stored_record_count", 0))
             if diagnostics.get("no_data_reason"):
                 st.info(diagnostics["no_data_reason"])
+            district_coverage = diagnostics.get("district_coverage", [])
+            if district_coverage:
+                available_district_count = sum(
+                    item.get("status") == "Available" for item in district_coverage
+                )
+                st.caption(
+                    f"District coverage in the latest response: {available_district_count} "
+                    f"of {len(district_coverage)} districts had valid prices. "
+                    "A district without records here may still have older stored history."
+                )
+                st.dataframe(
+                    pd.DataFrame(district_coverage),
+                    width="stretch",
+                    hide_index=True,
+                    alt="Latest-response mandi price coverage by Madhya Pradesh district",
+                )
             crop_checks = diagnostics.get("configured_crop_checks", [])
             if crop_checks:
                 st.dataframe(
@@ -838,7 +854,27 @@ def render_mandi_tab(
         elif district == "Select a district":
             st.caption("Select a district to see crops with available prices.")
         else:
-            st.info("No crops with available price data for this district.")
+            district_coverage = next(
+                (
+                    item
+                    for item in market_snapshot.get("diagnostics", {}).get(
+                        "district_coverage", []
+                    )
+                    if item.get("district") == district
+                ),
+                None,
+            )
+            if district_coverage and district_coverage.get("status") != "Available":
+                last_checked = _format_market_timestamp(
+                    market_snapshot.get("last_successful_sync_at")
+                )
+                st.info(
+                    f"No crops with available price data for {district}. "
+                    "The latest sync checked this district, but Dharun returned no "
+                    f"valid mandi price records. Last checked: {last_checked}."
+                )
+            else:
+                st.info("No crops with available price data for this district.")
         crop = None
 
     matching = [
