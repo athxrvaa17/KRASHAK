@@ -1,6 +1,6 @@
-crop,seasons,sowing_window,soil_ph_min,soil_ph_max,soil_moisture_min_pct,soil_moisture_max_pct,temperature_min_c,temperature_max_c,nitrogen_kg_per_ha,phosphate_kg_per_ha,potash_kg_per_ha,seed_cost_inr_per_ha,fertilizer_cost_inr_per_ha,pesticide_cost_inr_per_ha,reference_status
-Wheat,Rabi,October-November (illustrative),6.0,7.8,15,45,12,25,100,50,40,3500,12000,4500,Synthetic demo assumption; verify locally
-Chickpea,Rabi,October-November (illustrative),6.0,8.0,10,35,10,26,20,45,20,4000,7500,2500,Synthetic demo assumption; verify locally
-Tomato,Rabi,October-November (illustrative),5.8,7.2,20,60,18,30,110,60,60,18000,25000,12000,Synthetic demo assumption; verify locally
-Pearl millet,Kharif,June-July (illustrative),5.5,7.8,10,40,22,32,60,30,20,2500,6000,3500,Synthetic demo assumption; verify locally
-Green gram (demo),Zaid,March-April (illustrative),6.0,7.5,10,40,24,32,20,40,20,5500,8000,3000,Synthetic demo assumption; verify locally
+crop,seasons,sowing_window,soil_ph_min,soil_ph_max,soil_moisture_min_pct,soil_moisture_max_pct,temperature_min_c,temperature_max_c,nitrogen_kg_per_ha,phosphate_kg_per_ha,potash_kg_per_ha,seed_cost_inr_per_ha,fertilizer_cost_inr_per_ha,pesticide_cost_inr_per_ha,labour_cost_inr_per_ha,irrigation_cost_inr_per_ha,reference_status
+Wheat,Rabi,October-November (illustrative),6.0,7.8,15,45,12,25,100,50,40,3500,12000,4500,14000,4000,Synthetic demo assumption; verify locally
+Chickpea,Rabi,October-November (illustrative),6.0,8.0,10,35,10,26,20,45,20,4000,7500,2500,11000,2500,Synthetic demo assumption; verify locally
+Tomato,Rabi,October-November (illustrative),5.8,7.2,20,60,18,30,110,60,60,18000,25000,12000,30000,12000,Synthetic demo assumption; verify locally
+Pearl millet,Kharif,June-July (illustrative),5.5,7.8,10,40,22,32,60,30,20,2500,6000,3500,9000,2500,Synthetic demo assumption; verify locally
+Green gram (demo),Zaid,March-April (illustrative),6.0,7.5,10,40,24,32,20,40,20,5500,8000,3000,10000,3000,Synthetic demo assumption; verify locally

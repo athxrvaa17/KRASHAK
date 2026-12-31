@@ -9,11 +9,16 @@ import streamlit as st
 
 from krishimitra.modules.agronomy import (
     AGRONOMY_SAMPLE_PROVENANCE,
-    input_cost_breakdown,
     nutrient_requirements,
     save_district_soil_profile,
 )
-from krishimitra.modules.crop_recommendation import estimate_profit, recommend_crops
+from krishimitra.modules.crop_recommendation import recommend_crops
+from krishimitra.modules.crop_simulator import (
+    calculate_scenario,
+    compare_scenarios,
+    load_district_soil,
+    record_yield_tracking,
+)
 from krishimitra.modules.crop_health import get_guidance
 from krishimitra.modules.finance import summarize_finances
 from krishimitra.modules.mandi import latest_price
@@ -95,6 +100,7 @@ def _init_state() -> None:
         "mp_district_config": empty_mp_district_configuration(),
         "district_soil_profiles": {},
         "farm_saved_soil_profile": "Current inputs",
+        "yield_tracking_rows": [],
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -321,6 +327,16 @@ def render_crop_tab(crops: pd.DataFrame) -> None:
     )
     left, right = st.columns(2)
     with left:
+        district_baselines = load_district_soil()
+        district_options = ["Other / enter manually", *district_baselines["district"].tolist()]
+        selected_district = st.selectbox("MP district soil baseline", district_options, key="farm_district_baseline")
+        if selected_district != "Other / enter manually":
+            st.session_state["farm_district"] = selected_district
+            baseline = district_baselines.loc[district_baselines["district"] == selected_district].iloc[0]
+            st.caption(
+                f"Synthetic baseline: {baseline['dominant_soil']} soil · pH {baseline['typical_ph']} · "
+                f"moisture {baseline['typical_moisture_pct']}%. Verify with a soil test."
+            )
         st.text_input("Farm district", key="farm_district")
         st.selectbox("Soil type", ["Loamy", "Clay", "Sandy"], key="farm_soil")
         st.selectbox("Growing season", ["Kharif", "Rabi", "Zaid"], key="farm_season")
@@ -412,13 +428,25 @@ def render_crop_tab(crops: pd.DataFrame) -> None:
             f"· notes: {soil_profile['source_notes']}"
         )
 
+    district_baseline = load_district_soil()
+    baseline_row = district_baseline.loc[
+        district_baseline["district"].str.casefold() == st.session_state.farm_district.strip().casefold()
+    ]
+    effective_soil_ph = soil_ph
+    effective_moisture = soil_moisture_pct
+    if baseline_row.empty is False:
+        if effective_soil_ph is None:
+            effective_soil_ph = float(baseline_row.iloc[0]["typical_ph"])
+        if effective_moisture is None:
+            effective_moisture = float(baseline_row.iloc[0]["typical_moisture_pct"])
+
     ranked = recommend_crops(
         crops.to_dict("records"),
         soil=st.session_state.farm_soil,
         season=st.session_state.farm_season,
         water_mm=int(st.session_state.farm_water),
-        soil_ph=soil_ph,
-        soil_moisture_pct=soil_moisture_pct,
+        soil_ph=effective_soil_ph,
+        soil_moisture_pct=effective_moisture,
         rainfall_mm=rainfall_mm,
         weather_temperature_c=weather_temperature_c,
     )
@@ -429,7 +457,7 @@ def render_crop_tab(crops: pd.DataFrame) -> None:
     for crop in ranked[:3]:
         st.markdown(
             f"**{crop['crop']}** · {crop['score']}/{crop['criteria_count']} sample fit checks  \n"
-            f"{' · '.join(crop['reasons'])}"
+            f"Water suitability: {crop['water_suitability_pct']:.0f}% · {' · '.join(crop['reasons'])}"
         )
     st.caption(
         f"Rule-based scenario only; sample ranges and calendar source: {AGRONOMY_SAMPLE_PROVENANCE} "
@@ -558,7 +586,13 @@ def render_profit_tab(
     )
     if area is None:
         return
-    yield_factor = st.slider("Yield scenario (% of catalog assumption)", 50, 150, 100, 5)
+    scenario = st.segmented_control(
+        "Yield scenario",
+        ["Worst", "Average", "Best"],
+        default="Average",
+        key="profit_scenario",
+        help="Scenario multipliers are transparent planning assumptions, not a forecast.",
+    ) or "Average"
     yield_metric_tonnes_per_ha = float(crop["expected_yield_metric_tonnes_per_hectare"])
     yield_unit = st.selectbox("Show catalog yield as", WEIGHT_UNITS, index=2)
     displayed_yield = convert_weight(yield_metric_tonnes_per_ha, "Metric Tonne", yield_unit)
@@ -604,27 +638,19 @@ def render_profit_tab(
             help="This is a farmer-entered scenario, not a live API price. The starting catalog value is illustrative.",
         )
     _render_msp_reference(chosen, msp_records)
-    estimate = estimate_profit(
-        crop,
-        area_ha=area,
-        yield_factor=yield_factor / 100,
-        price_per_quintal=price,
+    estimate = calculate_scenario(
+        crop, area_ha=area, price_per_quintal=price, scenario=scenario
     )
     a, b, c = st.columns(3)
     a.metric("Illustrative revenue", money(estimate["revenue"]))
     b.metric("Illustrative cost", money(estimate["cost"]))
     c.metric("Gross margin", money(estimate["gross_margin"]))
-    input_costs = input_cost_breakdown(crop, area)
+    input_costs = estimate["costs"]
     input_cost_rows = [
         {"Cost component": name, "Illustrative amount": money(value)}
-        for name, value in input_costs["inputs"].items()
+        for name, value in input_costs.items()
     ]
-    input_cost_rows.extend(
-        [
-            {"Cost component": "Other cultivation costs", "Illustrative amount": money(input_costs["other_cost"])},
-            {"Cost component": "All-in catalog cost", "Illustrative amount": money(input_costs["total_cost"])},
-        ]
-    )
+    input_cost_rows.append({"Cost component": "All-in scenario cost", "Illustrative amount": money(estimate["cost"])})
     st.dataframe(
         pd.DataFrame(input_cost_rows),
         width="stretch",
@@ -637,10 +663,38 @@ def render_profit_tab(
     )
     st.caption(
         f"Formula: {area:g} ha × {yield_metric_tonnes_per_ha:g} metric tonnes/ha × "
-        f"{yield_factor}% yield × 10 quintals/metric tonne × {money(price)}/quintal − "
+        f"{estimate['yield_factor'] * 100:.0f}% scenario yield × 10 quintals/metric tonne × {money(price)}/quintal − "
         f"{money(estimate['cost'])} estimated costs. "
-        "Excludes finance, labor variation, taxes, transport and price uncertainty."
+        "Excludes taxes, transport and price uncertainty."
     )
+    st.subheader("Best / average / worst comparison")
+    scenario_rows = []
+    for result in compare_scenarios(crop, area_ha=area, price_per_quintal=price):
+        scenario_rows.append({
+            "Scenario": result["scenario"],
+            "Yield (quintals)": result["production_quintals"],
+            "Revenue": money(result["revenue"]),
+            "Total cost": money(result["cost"]),
+            "Gross margin": money(result["gross_margin"]),
+        })
+    st.dataframe(pd.DataFrame(scenario_rows), hide_index=True, width="stretch", alt="Worst, average and best crop profitability scenarios")
+
+    st.subheader("Estimated-vs-actual yield tracking")
+    track_left, track_right = st.columns(2)
+    with track_left:
+        estimated = st.number_input("Estimated yield for this crop (quintals)", min_value=0.0, value=float(estimate["production_quintals"]), step=1.0, key="tracking_estimated")
+    with track_right:
+        actual = st.number_input("Actual harvested yield (quintals)", min_value=0.0, value=0.0, step=1.0, key="tracking_actual")
+    if st.button("Save yield record", key="save_yield_tracking"):
+        st.session_state.yield_tracking_rows = record_yield_tracking(
+            st.session_state.yield_tracking_rows, crop=chosen, season="Not specified",
+            area_ha=area, estimated_yield_quintals=estimated, actual_yield_quintals=actual,
+        )
+        st.success("Yield record saved for this session.")
+    if st.session_state.yield_tracking_rows:
+        tracking = pd.DataFrame(st.session_state.yield_tracking_rows)
+        tracking["variance_quintals"] = tracking["actual_yield_quintals"] - tracking["estimated_yield_quintals"]
+        st.dataframe(tracking, hide_index=True, width="stretch", alt="Estimated and actual crop yields recorded in this session")
 
 
 def render_mandi_tab(

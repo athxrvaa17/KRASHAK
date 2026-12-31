@@ -9,9 +9,9 @@ The crop catalog, yields, costs, storage facilities, machinery listings and fina
 ## Features
 
 - Farm profile and transparent rule-based crop-fit ranking (soil, season, water assumption).
-- Optional user-entered district soil profiles (soil type, pH and moisture) and local weather-scenario inputs, with water availability adjusted by entered forecast rain; no district soil database or live weather feed is supplied.
+- Synthetic MP district soil baselines (soil type, pH and moisture) can seed the farm profile, while measured values and user-entered profiles take precedence; local weather-scenario inputs and a graduated water-suitability percentage are shown transparently.
 - Rule-based NPK planning quantities, a Kharif/Rabi/Zaid calendar, and seed/fertilizer/pesticide cost breakdowns using synthetic catalog assumptions that are prominently marked unverified.
-- Gross-margin simulator with visible assumptions and editable price/yield scenario.
+- Gross-margin simulator with visible assumptions, mandi/MSP or manual price, itemized seed/fertilizer/pesticide/labour/irrigation costs, worst/average/best scenarios, and session-only estimated-vs-actual yield tracking.
 - Farm area entry in hectares, acres, Bigha or Biswa; Bigha/Biswa require a verified district- and village-specific conversion and source.
 - Standard crop yield assumptions in metric tonnes per hectare, with kilogram, quintal and metric-tonne display options and ₹/quintal pricing.
 - Fertilizer-rate conversions among kg/acre, kg/hectare and gram/acre; water-volume conversion between litres and cubic metres; irrigation-volume estimates from area and depth; and metre/kilometre conversion.

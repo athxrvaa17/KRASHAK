@@ -72,6 +72,9 @@ def recommend_crops(
         water_need = float(crop.get("water_need_mm", 0))
         if not isfinite(water_need) or water_need < 0:
             raise ValueError("Crop water need must be finite and non-negative.")
+        water_suitability_pct = 100.0 if water_need == 0 else min(
+            100.0, available_water / water_need * 100.0
+        )
         if available_water >= water_need:
             score += 1
             reasons.append("available water meets sample profile")
@@ -119,6 +122,7 @@ def recommend_crops(
                 "score": score,
                 "criteria_count": criteria_count,
                 "available_water_mm": available_water,
+                "water_suitability_pct": water_suitability_pct,
                 "reasons": reasons,
             }
         )
