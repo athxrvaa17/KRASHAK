@@ -10,6 +10,7 @@ from krishimitra.modules.market_service import (
     _SYNC_LOCK,
     compare_mandi_price_with_msp,
     get_available_commodities,
+    get_available_crops_by_district,
     get_available_markets,
     get_market_comparison,
     get_market_history,
@@ -62,8 +63,26 @@ class FakeClient:
                 "data": self.historical_rows.get(params["commodity"], []),
                 "meta": {"source": SOURCE},
             }
+        if "commodity" in params:
+            rows = self.rows.get(params["commodity"], [])
+        else:
+            rows = [row for values in self.rows.values() for row in values]
+            if params.get("district"):
+                rows = [
+                    row
+                    for row in rows
+                    if str(row.get("district", "")).casefold()
+                    == params["district"].casefold()
+                ]
+            if params.get("market"):
+                rows = [
+                    row
+                    for row in rows
+                    if params["market"].casefold()
+                    in str(row.get("market", "")).casefold()
+                ]
         return {
-            "data": self.rows.get(params["commodity"], []),
+            "data": rows,
             "meta": {"source": SOURCE},
         }
 
@@ -126,7 +145,8 @@ def test_refresh_validates_api_names_and_persists_auditable_dharun_rows(tmp_path
 
     assert client.commodity_calls == ["Madhya Pradesh"]
     assert client.price_calls == [
-        {"state": "Madhya Pradesh", "commodity": "Soyabean", "limit": 1000}
+        {"state": "Madhya Pradesh", "district": district, "limit": 1000}
+        for district in CONFIG["districts"]
     ]
     assert snapshot["status"] == "API_CONNECTED_DATA_AVAILABLE"
     assert snapshot["api_connection_result"] == "connected"
@@ -169,6 +189,9 @@ def test_latest_api_commodity_list_is_checked_before_price_calls(tmp_path):
         "historical_record_exists_30d": False,
         "historical_record_source": "none",
     }
+    assert get_available_crops_by_district(
+        "Indore", records=snapshot["records"], config_path=config_path
+    ) == []
     assert "Cotton, dried mango" in snapshot["no_data_reason"]
     assert not data_path.exists()
     assert not data_path.exists()
@@ -264,7 +287,7 @@ def test_manual_refresh_always_calls_api_even_with_recent_sync(tmp_path):
             client=client,
         )
     assert len(client.commodity_calls) == 2
-    assert len(client.price_calls) == 2
+    assert len(client.price_calls) == 2 * len(CONFIG["districts"])
 
 
 def test_refresh_does_not_start_a_second_sync_while_one_is_running(tmp_path):
@@ -407,6 +430,80 @@ def test_market_filters_and_market_comparison_use_stored_dharun_data(tmp_path):
     assert selected[0]["market"] == "Market A"
 
 
+def test_available_crops_by_district_uses_valid_records_and_deduplicates_aliases():
+    missing_price = _row(district="Indore", market="Missing", commodity="Garlic")
+    missing_price.pop("modal_price")
+    records = [
+        _row(district="Indore", market="Market A", commodity="Soyabean"),
+        _row(district="Indore", market="Market B", commodity="Soybean"),
+        _row(district="Indore", market="Market C", commodity="Wheat"),
+        _row(district="Ujjain", market="Market D", commodity="Gram"),
+        _row(district="Indore", market="Zero", commodity="Garlic", modal_price=0),
+        _row(district="Indore", market="Negative", commodity="Garlic", modal_price=-1),
+        _row(district="Indore", market="NaN", commodity="Garlic", modal_price=float("nan")),
+        {**_row(district="Indore", market="Null", commodity="Garlic"), "modal_price": None},
+        missing_price,
+        {**_row(district="Indore", market="Blank crop"), "commodity": "  "},
+        {**_row(district="Indore", market="Invalid price"), "modal_price": "not-a-price"},
+    ]
+
+    assert get_available_crops_by_district("Indore", records=records) == [
+        "Soybean",
+        "Wheat",
+    ]
+    assert get_available_crops_by_district("Ujjain", records=records) == ["Gram"]
+    assert get_available_crops_by_district("Dewas", records=records) == []
+    assert get_available_crops_by_district("", records=records) == []
+
+
+def test_crop_available_in_indore_is_not_fallback_for_khargone(tmp_path):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                **CONFIG,
+                "districts": ["Indore", "Khargone"],
+                "commodities": [{"name": "Soybean"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    records = [_row(district="Indore", commodity="Soyabean")]
+
+    assert get_available_crops_by_district(
+        "Indore", records=records, config_path=config_path
+    ) == ["Soybean"]
+    assert get_available_crops_by_district(
+        "Khargone", records=records, config_path=config_path
+    ) == []
+
+
+def test_available_crops_use_stored_records_when_api_is_unavailable(tmp_path):
+    config_path, data_path, metadata_path = _paths(tmp_path)
+    first = refresh_market_prices(
+        _settings(),
+        config_path=config_path,
+        data_path=data_path,
+        metadata_path=metadata_path,
+        now=datetime(2026, 12, 30, 12, tzinfo=timezone.utc),
+        client=FakeClient(names=["Soyabean"], rows={"Soyabean": [_row()]}),
+    )
+    failed = refresh_market_prices(
+        _settings(),
+        config_path=config_path,
+        data_path=data_path,
+        metadata_path=metadata_path,
+        now=datetime(2026, 12, 30, 13, tzinfo=timezone.utc),
+        client=FakeClient(error=DharunAPIError("offline", is_unreachable=True)),
+    )
+
+    assert failed["records"] == first["records"]
+    assert get_available_crops_by_district(
+        "Indore", records=failed["records"]
+    ) == ["Soybean"]
+    assert get_available_crops_by_district("Ujjain", records=[]) == []
+
+
 def test_available_commodities_returns_only_the_provider_list(tmp_path):
     metadata_path = tmp_path / "sync_metadata.json"
     metadata_path.write_text(
@@ -439,14 +536,15 @@ def test_historical_crop_check_uses_documented_30_day_window(tmp_path):
     assert soybean["latest_day_record_exists"] is False
     assert soybean["historical_record_exists_30d"] is True
     assert soybean["historical_record_source"] == "Dharun API (30-day lookup)"
-    assert client.price_calls[1]["date"] == "2026-12-29"
+    historical_call = next(call for call in client.price_calls if "date" in call)
+    assert historical_call["date"] == "2026-12-29"
     assert snapshot["diagnostics"]["received_record_count"] == 1
 
 
 def test_invalid_records_are_rejected_and_counted(tmp_path):
     config_path, data_path, metadata_path = _paths(tmp_path)
     invalid = _row()
-    invalid["district"] = "Outside configured districts"
+    invalid["modal_price"] = 0
     snapshot = refresh_market_prices(
         _settings(),
         config_path=config_path,

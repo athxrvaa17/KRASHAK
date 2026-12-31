@@ -8,6 +8,7 @@ import logging
 from math import isfinite
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 from typing import Any, Mapping
@@ -20,6 +21,8 @@ from krishimitra.modules.dharun_mandi_client import (
 )
 from krishimitra.modules.market_normalizer import (
     canonical_crop,
+    canonical_district,
+    market_crop_name,
     normalize_market_records,
 )
 from krishimitra.modules.msp import get_msp_reference, load_msp_records
@@ -30,6 +33,12 @@ DEFAULT_CONFIG_PATH = PROJECT_ROOT / "data" / "market" / "config.json"
 DEFAULT_DATA_PATH = PROJECT_ROOT / "data" / "market" / "mandi_prices.csv"
 DEFAULT_METADATA_PATH = PROJECT_ROOT / "data" / "market" / "sync_metadata.json"
 MARKET_SOURCE = "Dharun India API"
+# Agmarknet/Dharun may publish the two Nimar districts under their legacy names.
+# Keep the user-facing district names canonical while querying both provider labels.
+DISTRICT_QUERY_NAMES = {
+    "Khargone": ("Khargone", "West Nimar"),
+    "Khandwa": ("Khandwa", "East Nimar"),
+}
 LOGGER = logging.getLogger(__name__)
 _SYNC_LOCK = threading.Lock()
 CSV_FIELDS = (
@@ -122,6 +131,14 @@ def load_market_config(path: Path = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
         or any(not isinstance(item, str) or not item.strip() for item in config["districts"])
     ):
         raise ValueError("Market configuration must include valid districts.")
+    market_config = config.get("markets", {})
+    if not isinstance(market_config, dict) or any(
+        district not in config["districts"]
+        or not isinstance(markets, list)
+        or any(not isinstance(market, str) or not market.strip() for market in markets)
+        for district, markets in market_config.items()
+    ):
+        raise ValueError("Configured market queries must belong to valid districts.")
     if (
         not isinstance(config.get("commodities"), list)
         or not config["commodities"]
@@ -385,17 +402,20 @@ def _snapshot(
 def _api_target_commodities(
     api_commodities: list[dict[str, Any]], config: dict[str, Any]
 ) -> list[str]:
-    allowed = {
-        canonical_crop(item["name"])
+    configured = {
+        market_crop_name(item["name"])
         for item in config["commodities"]
-        if canonical_crop(item["name"]) is not None
+        if market_crop_name(item["name"]) is not None
     }
-    names = []
-    for item in api_commodities:
-        name = item.get("commodity")
-        if isinstance(name, str) and name.strip() and canonical_crop(name) in allowed:
-            names.append(name.strip())
-    return list(dict.fromkeys(names))
+    return list(
+        dict.fromkeys(
+            name.strip()
+            for item in api_commodities
+            if isinstance((name := item.get("commodity")), str)
+            and name.strip()
+            and market_crop_name(name) in configured
+        )
+    )
 
 
 def _crop_diagnostics(
@@ -408,15 +428,15 @@ def _crop_diagnostics(
     today: date,
 ) -> list[dict[str, Any]]:
     api_names = {
-        canonical_crop(name): name
+        market_crop_name(name): name
         for name in available_names
-        if canonical_crop(name) is not None
+        if market_crop_name(name) is not None
     }
     window_start = today - timedelta(days=29)
     checks = []
     for item in config["commodities"]:
-        crop = canonical_crop(item["name"]) or item["name"]
-        api_name = api_names.get(canonical_crop(item["name"]))
+        crop = market_crop_name(item["name"]) or item["name"]
+        api_name = api_names.get(market_crop_name(item["name"]))
         latest_crop_records = [
             row for row in latest_records if row["crop"] == crop
         ]
@@ -478,8 +498,8 @@ def _no_data_reason(
     matching_names = [
         name
         for name in available_names
-        if canonical_crop(name) in {
-            canonical_crop(configured) for configured in configured_names
+        if market_crop_name(name) in {
+            market_crop_name(configured) for configured in configured_names
         }
     ]
     if not matching_names:
@@ -513,6 +533,7 @@ def _refresh_market_prices_unlocked(
     current_time = _utc_now(now)
     fetched_at = _iso_timestamp(current_time)
     config = load_market_config(config_path)
+    market_config = config.get("markets", {})
     metadata = _read_metadata(metadata_path)
     metadata["last_attempted_at"] = fetched_at
     metadata["source"] = MARKET_SOURCE
@@ -535,19 +556,49 @@ def _refresh_market_prices_unlocked(
             and isinstance(row.get("commodity"), str)
             and row["commodity"].strip()
         ]
-        api_names = _api_target_commodities(commodity_response["data"], config)
+        api_target_commodities = _api_target_commodities(
+            commodity_response["data"], config
+        )
         price_metas = []
         historical_metas = []
-        for commodity in api_names:
-            response = active_client.fetch_mandi_prices(
-                state=config["state"],
-                commodity=commodity,
-                limit=1000,
-            )
-            if not isinstance(response.get("data"), list):
-                raise DharunAPIError("Dharun mandi response has invalid data.")
-            latest_raw_records.extend(response["data"])
-            price_metas.append(response.get("meta", {}))
+        district_queries: list[str] = []
+        market_queries: list[dict[str, str]] = []
+        for district in config["districts"] if api_target_commodities else []:
+            query_names = DISTRICT_QUERY_NAMES.get(district, (district,))
+            for api_district in query_names:
+                district_queries.append(api_district)
+                response = active_client.fetch_mandi_prices(
+                    state=config["state"],
+                    district=api_district,
+                    limit=1000,
+                )
+                if not isinstance(response.get("data"), list):
+                    raise DharunAPIError("Dharun mandi response has invalid data.")
+                latest_raw_records.extend(response["data"])
+                price_metas.append(
+                    {"district_query": api_district, **response.get("meta", {})}
+                )
+            for market_name in market_config.get(district, []):
+                for api_district in query_names:
+                    market_queries.append(
+                        {"district": api_district, "market": market_name}
+                    )
+                    response = active_client.fetch_mandi_prices(
+                        state=config["state"],
+                        district=api_district,
+                        market=market_name,
+                        limit=1000,
+                    )
+                    if not isinstance(response.get("data"), list):
+                        raise DharunAPIError("Dharun mandi response has invalid data.")
+                    latest_raw_records.extend(response["data"])
+                    price_metas.append(
+                        {
+                            "district_query": api_district,
+                            "market_query": market_name,
+                            **response.get("meta", {}),
+                        }
+                    )
 
         existing = _read_records(data_path, config)
         latest_provider_metadata = {
@@ -567,12 +618,16 @@ def _refresh_market_prices_unlocked(
         today = current_time.astimezone(ZoneInfo("Asia/Kolkata")).date()
         window_start = today - timedelta(days=29)
         api_names_by_crop = {
-            canonical_crop(name): name
+            market_crop_name(name): name
             for name in available_names
-            if canonical_crop(name) is not None
+            if market_crop_name(name) is not None
         }
-        for item in config["commodities"]:
-            crop = canonical_crop(item["name"]) or item["name"]
+        for item in (
+            config["commodities"]
+            if config.get("historical_lookup_enabled", True)
+            else []
+        ):
+            crop = market_crop_name(item["name"]) or item["name"]
             has_recent_record = any(
                 row["crop"] == crop
                 and window_start.isoformat()
@@ -580,7 +635,7 @@ def _refresh_market_prices_unlocked(
                 <= today.isoformat()
                 for row in [*latest_records, *existing]
             )
-            api_name = api_names_by_crop.get(canonical_crop(item["name"]))
+            api_name = api_names_by_crop.get(market_crop_name(item["name"]))
             if has_recent_record or api_name is None:
                 continue
             for days_ago in range(1, 30):
@@ -616,6 +671,7 @@ def _refresh_market_prices_unlocked(
             "price_responses": price_metas,
             "historical_responses": historical_metas,
             "historical_lookup_window_days": 30,
+            "historical_lookup_enabled": config.get("historical_lookup_enabled", True),
         }
         records, stats = normalize_market_records(
             raw_records,
@@ -669,6 +725,8 @@ def _refresh_market_prices_unlocked(
             "available_commodities": available_names,
             "requested_commodity_count": len(config["commodities"]),
             "requested_district_count": len(config["districts"]),
+            "district_queries": district_queries,
+            "market_queries": market_queries,
             "received_record_count": stats["received_count"],
             "valid_record_count": stats["valid_count"],
             "rejected_record_count": stats["invalid_count"],
@@ -881,7 +939,7 @@ def get_market_prices(
 ) -> list[dict[str, Any]]:
     config = load_market_config(config_path)
     records = _read_records(data_path, config)
-    canonical = canonical_crop(commodity) if commodity else None
+    canonical = market_crop_name(commodity) if commodity else None
     return [
         row
         for row in records
@@ -894,6 +952,72 @@ def get_market_prices(
             or (row.get("arrival_date") or row["date"]) == arrival_date
         )
     ]
+
+
+def get_available_crops_by_district(
+    district: str | None,
+    *,
+    records: list[dict[str, Any]] | None = None,
+    data_path: Path = DEFAULT_DATA_PATH,
+    config_path: Path = DEFAULT_CONFIG_PATH,
+) -> list[str]:
+    """Return unique crops with valid positive mandi prices in one district.
+
+    By default this reads the validated local Dharun cache. Callers with an
+    already-loaded market snapshot may pass its records to avoid another read.
+    Stored historical observations remain eligible and are not discarded just
+    because a crop is absent from the latest provider response.
+    """
+    if not isinstance(district, str) or not district.strip():
+        return []
+
+    config = load_market_config(config_path)
+    selected_district = canonical_district(district, config["districts"])
+    if selected_district is None:
+        return []
+
+    if records is None:
+        candidate_records = _read_records(data_path, config)
+    else:
+        candidate_records, _ = normalize_market_records(
+            records,
+            source=MARKET_SOURCE,
+            fetched_at="",
+            allowed_districts=config["districts"],
+            allowed_commodities=[item["name"] for item in config["commodities"]],
+            default_price_unit="INR/quintal",
+            expected_state=config["state"],
+        )
+
+    available: dict[str, str] = {}
+    selected_key = selected_district.casefold()
+    for record in candidate_records:
+        if str(record.get("district", "")).strip().casefold() != selected_key:
+            continue
+
+        crop_value = record.get("crop") or record.get("commodity")
+        crop = market_crop_name(crop_value)
+        if crop is None:
+            continue
+        crop = re.sub(r"\s+", " ", crop).strip()
+        if not crop:
+            continue
+
+        price_value = record.get("modal_price_inr_per_quintal")
+        if price_value is None:
+            price_value = record.get("modal_price")
+        if isinstance(price_value, bool):
+            continue
+        try:
+            price = float(price_value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not isfinite(price) or price <= 0:
+            continue
+
+        available.setdefault(crop.casefold(), crop)
+
+    return sorted(available.values(), key=str.casefold)
 
 
 def get_latest_market_price(
@@ -1035,7 +1159,7 @@ def get_market_comparison(
     )
     prices = [float(row["modal_price_inr_per_quintal"]) for row in records]
     return {
-        "commodity": canonical_crop(commodity),
+        "commodity": market_crop_name(commodity),
         "record_count": len(records),
         "markets": sorted({row["market"] for row in records}, key=str.casefold),
         "lowest_modal_price_inr_per_quintal": min(prices) if prices else None,
@@ -1118,11 +1242,11 @@ def latest_market_quote(
     district: str | None = None,
     market: str | None = None,
 ) -> dict[str, Any] | None:
-    canonical = canonical_crop(crop)
+    canonical = market_crop_name(crop)
     matches = [
         row
         for row in records
-        if canonical_crop(row.get("commodity") or row.get("crop")) == canonical
+        if market_crop_name(row.get("commodity") or row.get("crop")) == canonical
         and canonical is not None
         and (district is None or row.get("district", "").casefold() == district.casefold())
         and (market is None or row.get("market", "").casefold() == market.casefold())
