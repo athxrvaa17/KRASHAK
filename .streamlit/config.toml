@@ -1,31 +1,52 @@
 [theme]
 base = "light"
-primaryColor = "#2B5D43"
-backgroundColor = "#FAF9F5"
-secondaryBackgroundColor = "#EFF2EC"
-textColor = "#242D26"
-linkColor = "#28573E"
-borderColor = "#D8DED6"
-font = "sans-serif"
-headingFont = "serif"
-headingFontSizes = ["34px", "25px", "20px", "17px", "15px", "13px"]
-headingFontWeights = [600, 600, 600, 600, 500, 500]
-metricValueFontSize = "1.9rem"
-metricValueFontWeight = 600
-baseRadius = "medium"
-buttonRadius = "medium"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+headingFont = "Manrope:https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700&display=swap"
+headingFontSizes = ["32px", "24px", "20px", "17px", "15px", "13px"]
+headingFontWeights = [700, 700, 600, 600, 500, 500]
+baseFontSize = 15
+baseFontWeight = 400
+baseRadius = "10px"
+buttonRadius = "8px"
 showWidgetBorder = true
-paddingTop = "1.25rem"
-paddingBottom = "2.5rem"
-chartCategoricalColors = ["#2B5D43", "#A46E3C", "#527D85", "#7B875A", "#8A6472", "#B08D52"]
-dataframeBorderColor = "#D8DED6"
-dataframeHeaderBackgroundColor = "#E8EDE6"
-dataframeHeaderTextColor = "#344238"
+showSidebarBorder = true
+paddingTop = "1rem"
+paddingBottom = "2rem"
 
-[theme.sidebar]
-backgroundColor = "#F0F2EC"
-secondaryBackgroundColor = "#E6EBE3"
-textColor = "#242D26"
-linkColor = "#28573E"
-borderColor = "#D5DCD2"
-primaryColor = "#2B5D43"
+[theme.light]
+primaryColor = "#275C49"
+backgroundColor = "#F7F8F5"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#202923"
+linkColor = "#275C49"
+borderColor = "#E5EAE5"
+greenColor = "#275C49"
+orangeColor = "#D49A45"
+chartCategoricalColors = ["#275C49", "#D49A45", "#6D8C77", "#758F99", "#A97959", "#8A8298"]
+
+[theme.light.sidebar]
+backgroundColor = "#EDF2EC"
+secondaryBackgroundColor = "#E4EBE3"
+textColor = "#202923"
+linkColor = "#275C49"
+borderColor = "#D5DED5"
+primaryColor = "#275C49"
+
+[theme.dark]
+primaryColor = "#275C49"
+backgroundColor = "#101915"
+secondaryBackgroundColor = "#17231D"
+textColor = "#E8F0EA"
+linkColor = "#A8BDA7"
+borderColor = "#2A3930"
+greenColor = "#83B89C"
+orangeColor = "#E0AC62"
+chartCategoricalColors = ["#83B89C", "#E0AC62", "#A8BDA7", "#7FA4AE", "#C28A65", "#A79BB7"]
+
+[theme.dark.sidebar]
+backgroundColor = "#132019"
+secondaryBackgroundColor = "#1B2B22"
+textColor = "#E8F0EA"
+linkColor = "#A8BDA7"
+borderColor = "#2A3930"
+primaryColor = "#275C49"

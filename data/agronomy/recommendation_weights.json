@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "status": "ILLUSTRATIVE_NOT_VALIDATED",
+  "weights": {
+    "soil_compatibility": 0.30,
+    "season_compatibility": 0.20,
+    "district_zone_compatibility": 0.15,
+    "water_suitability": 0.20,
+    "soil_ph_compatibility": 0.05,
+    "weather_compatibility": 0.10
+  },
+  "notes": "Initial software configuration only. Weights are not scientifically validated and must not be presented as probability of success."
+}

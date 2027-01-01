@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "verification_statuses": ["VERIFIED", "PARTIALLY_VERIFIED", "NOT_VERIFIED", "DATA_PENDING", "OUTDATED"],
+  "sources": [
+    {
+      "source_id": "mp-government-district-directory",
+      "source_name": "Government of Madhya Pradesh district directory",
+      "source_url": "https://cmhelpline.mp.gov.in/District_psm_lists.aspx",
+      "publication_year": null,
+      "crop": null,
+      "district_or_zone": "Madhya Pradesh",
+      "recommendation_type": "Administrative district names",
+      "verification_status": "PARTIALLY_VERIFIED",
+      "last_reviewed_at": "2027-01-01"
+    },
+    {
+      "source_id": "icar-cafri-mp-agroclimatic-zones-2026",
+      "source_name": "ICAR-Central Agroforestry Research Institute, Agro-climatic Zones of Madhya Pradesh",
+      "source_url": "https://cafri.res.in/wp-content/uploads/2026/01/Madhya-Pradesh.pdf",
+      "publication_year": 2026,
+      "crop": null,
+      "district_or_zone": "Madhya Pradesh",
+      "recommendation_type": "Agro-climatic zone and district groupings",
+      "verification_status": "PARTIALLY_VERIFIED",
+      "last_reviewed_at": "2027-01-01"
+    },
+    {
+      "source_id": "farm-plan-product-specification",
+      "source_name": "User-provided Farm Plan product specification",
+      "source_url": null,
+      "publication_year": 2027,
+      "crop": "Soybean, Wheat, Gram (Chana), Garlic, Cotton, Red Chilli",
+      "district_or_zone": "Madhya Pradesh",
+      "recommendation_type": "Requested initial crop and season scope; not agronomic evidence",
+      "verification_status": "NOT_VERIFIED",
+      "last_reviewed_at": "2027-01-01"
+    },
+    {
+      "source_id": "icar-crida-dewas-plan-2012",
+      "source_name": "ICAR-CRIDA, District Agriculture Profile and Contingency Plan: Dewas",
+      "source_url": "https://www.icar-crida.res.in/CP/madhya%20pradesh/MP5-Dewas-26.6.12.pdf",
+      "publication_year": 2012,
+      "crop": "Cotton",
+      "district_or_zone": "Dewas",
+      "recommendation_type": "Historical Kharif sowing window",
+      "verification_status": "OUTDATED",
+      "last_reviewed_at": "2027-01-01"
+    },
+    {
+      "source_id": "icar-crida-mp-agmet-2022-08-08",
+      "source_name": "ICAR-CRIDA, National Agromet Advisory Service Bulletin (Madhya Pradesh), 8 August 2022",
+      "source_url": "https://www.icar-crida.res.in/wdu/archives/NAAS-08-August-2022_revised.pdf",
+      "publication_year": 2022,
+      "crop": "Chilli",
+      "district_or_zone": "Madhya Pradesh",
+      "recommendation_type": "Historical Kharif nursery-preparation context; no exact sowing dates or agronomic rates extracted",
+      "verification_status": "OUTDATED",
+      "last_reviewed_at": "2027-01-01"
+    }
+  ]
+}

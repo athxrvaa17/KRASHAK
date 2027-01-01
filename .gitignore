@@ -9,3 +9,4 @@ data/market/sync_metadata.json
 data/market/latest.json
 data/market/latest.json.*.tmp
 data/market/*.tmp
+data/farm_profiles.sqlite3

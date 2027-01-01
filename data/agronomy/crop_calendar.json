@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "state": "Madhya Pradesh",
+  "calendar_status": "DATA_PENDING",
+  "records": [
+    {"crop_id":"soybean","district_ids":null,"agro_climatic_zone_ids":null,"season":"Kharif","sowing_start":null,"sowing_end":null,"harvest_start":null,"harvest_end":null,"varieties":[],"source_id":null,"verification_status":"DATA_PENDING"},
+    {"crop_id":"wheat","district_ids":null,"agro_climatic_zone_ids":null,"season":"Rabi","sowing_start":null,"sowing_end":null,"harvest_start":null,"harvest_end":null,"varieties":[],"source_id":null,"verification_status":"DATA_PENDING"},
+    {"crop_id":"gram","district_ids":null,"agro_climatic_zone_ids":null,"season":"Rabi","sowing_start":null,"sowing_end":null,"harvest_start":null,"harvest_end":null,"varieties":[],"source_id":null,"verification_status":"DATA_PENDING"},
+    {"crop_id":"garlic","district_ids":null,"agro_climatic_zone_ids":null,"season":"Rabi","sowing_start":null,"sowing_end":null,"harvest_start":null,"harvest_end":null,"sowing_window_text":null,"varieties":[],"source_id":null,"verification_status":"DATA_PENDING"},
+    {"crop_id":"cotton","district_ids":["dewas"],"agro_climatic_zone_ids":null,"season":"Kharif","sowing_start":null,"sowing_end":null,"harvest_start":null,"harvest_end":null,"sowing_window_text":"Second fortnight of June","varieties":[],"source_id":"icar-crida-dewas-plan-2012","verification_status":"OUTDATED"},
+    {"crop_id":"red-chilli","district_ids":null,"agro_climatic_zone_ids":null,"season":"Kharif","sowing_start":null,"sowing_end":null,"harvest_start":null,"harvest_end":null,"sowing_window_text":null,"varieties":[],"source_id":"icar-crida-mp-agmet-2022-08-08","verification_status":"OUTDATED"}
+  ]
+}

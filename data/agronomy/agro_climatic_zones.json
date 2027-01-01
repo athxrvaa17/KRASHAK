@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "state": "Madhya Pradesh",
+  "source": {
+    "source_id": "icar-cafri-mp-agroclimatic-zones-2026",
+    "source_name": "ICAR-Central Agroforestry Research Institute, Agro-climatic Zones of Madhya Pradesh",
+    "source_url": "https://cafri.res.in/wp-content/uploads/2026/01/Madhya-Pradesh.pdf",
+    "publication_year": 2026,
+    "verification_status": "PARTIALLY_VERIFIED",
+    "notes": "The publication lists zone and district groupings. District boundary changes and overlaps in the source require review before using this mapping to exclude crops."
+  },
+  "zones": [
+    {"zone_id": "I", "zone_name": "Chhattisgarh Plain", "status": "PARTIALLY_VERIFIED"},
+    {"zone_id": "II", "zone_name": "Northern Hills of Chhattisgarh", "status": "PARTIALLY_VERIFIED"},
+    {"zone_id": "III", "zone_name": "Kymore Plateau and Satpura Hills", "status": "PARTIALLY_VERIFIED"},
+    {"zone_id": "IV", "zone_name": "Vindhyan Plateau", "status": "PARTIALLY_VERIFIED"},
+    {"zone_id": "V", "zone_name": "Central Narmada Valley", "status": "PARTIALLY_VERIFIED"},
+    {"zone_id": "VI", "zone_name": "Grid Region", "status": "PARTIALLY_VERIFIED"},
+    {"zone_id": "VII", "zone_name": "Bundelkhand", "status": "PARTIALLY_VERIFIED"},
+    {"zone_id": "VIII", "zone_name": "Satpura Plateau", "status": "PARTIALLY_VERIFIED"},
+    {"zone_id": "IX", "zone_name": "Malwa Plateau", "status": "PARTIALLY_VERIFIED"},
+    {"zone_id": "X", "zone_name": "Nimar Valley", "status": "PARTIALLY_VERIFIED"},
+    {"zone_id": "XI", "zone_name": "Jhabua Hills", "status": "PARTIALLY_VERIFIED"}
+  ]
+}

@@ -6,15 +6,33 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
+import sqlite3
 
 from krishimitra.modules.agronomy import (
     AGRONOMY_SAMPLE_PROVENANCE,
+    SOIL_DATA_SOURCES,
+    SOIL_GROUPS,
+    SOIL_TEXTURES,
     input_cost_breakdown,
     nutrient_requirements,
     save_district_soil_profile,
 )
+from krishimitra.modules.crop_calendar import (
+    get_crop_calendar_entries,
+    load_crop_calendar,
+)
 from krishimitra.modules.crop_recommendation import estimate_profit, recommend_crops
 from krishimitra.modules.crop_health import get_guidance
+from krishimitra.modules.district_service import find_mp_district, load_mp_district_catalog
+from krishimitra.modules.farm_planning import (
+    IRRIGATION_TYPES,
+    assess_water_suitability,
+    load_farm_planning_data,
+    recommend_farm_crops,
+    save_farm_profile,
+    verified_nutrient_plan,
+)
+from krishimitra.modules.farm_plan_ui import render_farm_plan
 from krishimitra.modules.finance import summarize_finances
 from krishimitra.modules.mandi import latest_price
 from krishimitra.modules.dharun_mandi_client import DharunAPIError
@@ -56,6 +74,7 @@ from krishimitra.modules.units import (
     convert_weight,
     irrigation_requirement,
 )
+from krishimitra.modules.farm_profile_store import FarmProfileStore
 
 
 ROOT = Path(__file__).resolve().parent
@@ -86,11 +105,24 @@ def read_csv(name: str) -> pd.DataFrame:
 def _init_state() -> None:
     defaults = {
         "farm_area_value": 2.0,
-        "farm_area_unit": "Hectare",
+        "farm_area_unit": "Acre",
         "farm_soil": "Loamy",
         "farm_season": "Rabi",
         "farm_water": 450,
         "farm_district": "",
+        "farm_profiles": {},
+        "farm_profile_selected": "Current inputs",
+        "farm_active_profile_id": None,
+        "farm_soil_group": "Other / Unknown",
+        "farm_soil_texture": "Other / Unknown",
+        "farm_soil_data_source": "Unknown",
+        "farm_irrigation_type": "Rainfed",
+        "farm_village": "",
+        "farm_name": "",
+        "farm_block": "",
+        "farm_latitude": None,
+        "farm_longitude": None,
+        "farm_measurement_notes": "",
         "finance_rows": None,
         "mp_district_config": empty_mp_district_configuration(),
         "district_soil_profiles": {},
@@ -99,6 +131,55 @@ def _init_state() -> None:
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
+    try:
+        store = FarmProfileStore()
+        stored_profiles = store.list_profiles()
+        if stored_profiles:
+            st.session_state.farm_profiles = {
+                **stored_profiles,
+                **st.session_state.farm_profiles,
+            }
+    except (OSError, sqlite3.Error) as error:
+        st.warning(f"Persistent farm profile storage is unavailable: {error}")
+    if not st.session_state.farm_profiles and st.session_state.district_soil_profiles:
+        # One-session compatibility migration from the original district-keyed profile shape.
+        migrated = {}
+        for district, old_profile in st.session_state.district_soil_profiles.items():
+            old_texture = old_profile.get("soil_type", "Other / Unknown")
+            texture = old_texture if old_texture in SOIL_TEXTURES else "Other / Unknown"
+            profile_id = f"legacy-{district.casefold().replace(' ', '-')}"
+            migrated[profile_id] = {
+                "profile_id": profile_id,
+                "district": old_profile.get("district", district),
+                "district_id": None,
+                "village": "",
+                "agro_climatic_zone_id": None,
+                "soil_group": "Other / Unknown",
+                "soil_texture": texture,
+                "soil_depth_cm": None,
+                "soil_ph": old_profile.get("soil_ph"),
+                "soil_moisture_pct": old_profile.get("soil_moisture_pct"),
+                "organic_carbon_pct": None,
+                "nitrogen_status": None,
+                "phosphorus_status": None,
+                "potassium_status": None,
+                "electrical_conductivity_ds_m": None,
+                "soil_test_date": None,
+                "data_source": "Unknown",
+                "measurement_notes": old_profile.get("source_notes", ""),
+                "area_hectares": 2 * 0.40468564224,
+                "area_value": 2.0,
+                "land_unit": "Acre",
+                "hectares_per_local_unit": 0.0,
+                "area_conversion_source": "",
+                "area_conversion_verified": False,
+                "available_irrigation_water_mm": 450.0,
+                "irrigation_type": "Rainfed",
+                "season": "Rabi",
+                "farmer_id": None,
+                "provenance": old_profile.get("provenance"),
+            }
+        st.session_state.farm_profiles = migrated
     if st.session_state.finance_rows is None:
         st.session_state.finance_rows = read_csv("finance_transactions.csv").to_dict("records")
 
@@ -219,6 +300,35 @@ def _load_selected_soil_profile() -> None:
         st.session_state["farm_soil_ph"] = profile["soil_ph"]
         st.session_state["farm_soil_moisture_pct"] = profile["soil_moisture_pct"]
         st.session_state["farm_soil_source_notes"] = profile["source_notes"]
+
+
+def _load_farm_profile() -> None:
+    profile_id = st.session_state.get("farm_profile_selected")
+    profile = st.session_state.get("farm_profiles", {}).get(profile_id)
+    if profile is None:
+        st.session_state["farm_active_profile_id"] = None
+        return
+    st.session_state["farm_active_profile_id"] = profile_id
+    st.session_state["farm_district"] = profile.get("district", "")
+    st.session_state["farm_village"] = profile.get("village", "")
+    st.session_state["farm_soil_group"] = profile.get("soil_group", "Other / Unknown")
+    st.session_state["farm_soil_texture"] = profile.get("soil_texture", "Other / Unknown")
+    st.session_state["farm_soil_ph"] = profile.get("soil_ph")
+    st.session_state["farm_soil_moisture_pct"] = profile.get("soil_moisture_pct")
+    st.session_state["farm_soil_depth_cm"] = profile.get("soil_depth_cm")
+    st.session_state["farm_soil_organic_carbon_pct"] = profile.get("organic_carbon_pct")
+    st.session_state["farm_soil_n_status"] = profile.get("nitrogen_status") or "Unknown"
+    st.session_state["farm_soil_p_status"] = profile.get("phosphorus_status") or "Unknown"
+    st.session_state["farm_soil_k_status"] = profile.get("potassium_status") or "Unknown"
+    st.session_state["farm_soil_ec"] = profile.get("electrical_conductivity_ds_m")
+    st.session_state["farm_soil_test_date"] = profile.get("soil_test_date") or ""
+    st.session_state["farm_soil_data_source"] = profile.get("data_source", "Unknown")
+    st.session_state["farm_measurement_notes"] = profile.get("measurement_notes", "")
+    st.session_state["farm_area_unit"] = profile.get("land_unit", "Acre")
+    st.session_state["farm_area_value"] = profile.get("area_value", 2.0)
+    st.session_state["farm_water"] = profile.get("available_irrigation_water_mm") or 0
+    st.session_state["farm_irrigation_type"] = profile.get("irrigation_type", "Rainfed")
+    st.session_state["farm_season"] = profile.get("season", "Rabi")
 
 
 def _update_local_area_confirmation(
@@ -1463,7 +1573,7 @@ def render_regional_standards_tab(crops: pd.DataFrame) -> None:
         st.info("No district configuration has been entered in this session.")
 
 
-def main() -> None:
+def _legacy_tabbed_main() -> None:
     st.set_page_config(page_title="KrishiMitra | Farm decisions", page_icon=":material/agriculture:", layout="wide")
     _init_state()
     st.title("KrishiMitra", icon=":material/agriculture:")
@@ -1506,7 +1616,7 @@ def main() -> None:
         ]
     )
     with farm_tab:
-        render_crop_tab(crop_data)
+        render_farm_plan(area_input=render_area_input)
     with economics_tab:
         economics_views = st.tabs(["Profit scenario", "Sell or store", "Storage"])
         with economics_views[0]:
@@ -1556,6 +1666,108 @@ def main() -> None:
         else:
             st.caption("No validated mandi observations are stored yet.")
     st.caption("Prototype only · Confirm local conditions and current prices before acting.")
+
+def main() -> None:
+    st.set_page_config(
+        page_title="KRASHAK | Agri intelligence",
+        page_icon=":material/agriculture:",
+        layout="wide",
+    )
+    _init_state()
+    st.session_state.setdefault("krashak_language", "English")
+    st.session_state.setdefault("krashak_language_code", "en")
+
+    try:
+        settings = _market_settings()
+    except ValueError as error:
+        st.sidebar.error(f"Invalid market configuration: {error}")
+        settings = MarketSettings.from_sources(environment={})
+    market_config = load_market_config()
+    try:
+        market_snapshot = get_market_snapshot(settings, auto_refresh=False)
+    except (MarketCacheError, OSError, ValueError) as error:
+        market_snapshot = _empty_market_snapshot(str(error))
+    crop_data = read_csv("crop_catalog.csv").merge(
+        read_csv("agronomy_profiles.csv"),
+        on="crop",
+        how="left",
+        validate="one_to_one",
+    )
+    if crop_data["reference_status"].isna().any():
+        raise ValueError("Every crop needs an agronomy reference row, including its provenance status.")
+    st.session_state["krashak_app_context"] = {
+        "market_snapshot": market_snapshot,
+        "market_config": market_config,
+        "msp_records": load_msp_records(),
+        "crop_data": crop_data,
+    }
+
+    from krishimitra.ui.components import render_topbar
+    from krishimitra.ui.i18n import LANGUAGES, tr
+
+    language = LANGUAGES.get(st.session_state.get("krashak_language", "English"), "en")
+    st.session_state["krashak_language_code"] = language
+    st.logo(":material/agriculture:", size="large")
+    st.html(
+        "<style>.st-key-krashak_brand { background: #173F35; color: #FFFFFF; "
+        "border-radius: 10px; padding: 0.75rem 1rem; margin: 0.5rem 0 1rem; }</style>"
+    )
+    with st.sidebar:
+        with st.container(key="krashak_brand"):
+            st.markdown("### :material/agriculture: KRASHAK")
+            st.caption("Madhya Pradesh · Farmer decision intelligence")
+
+    page = st.navigation(
+        {
+            "": [
+                st.Page("app_pages/overview.py", title=tr("overview", language), icon=":material/dashboard:", help="Real-data status and quick actions."),
+            ],
+            "Farm intelligence": [
+                st.Page("app_pages/farm_plan.py", title=tr("farm_plan", language), icon=":material/agriculture:", help="Farm inputs, crop planning, and data verification status."),
+                st.Page("app_pages/crop_advisor.py", title=tr("crop_advisor", language), icon=":material/eco:", help="Rule-based crop suitability using a saved farm profile."),
+            ],
+            "Market intelligence": [
+                st.Page("app_pages/mandi_prices.py", title=tr("mandi_prices", language), icon=":material/storefront:", help="Observed Dharun mandi prices and report dates."),
+                st.Page("app_pages/mandi_arrival_predictor.py", title=tr("arrival_predictor", language), icon=":material/query_stats:", help="Observed price coverage; forecast unavailable until a model is configured."),
+            ],
+            "Selling decisions": [
+                st.Page("app_pages/sell_store.py", title=tr("sell_store", language), icon=":material/compare:", help="Compare observed price and entered storage assumptions."),
+            ],
+            "Resources": [
+                st.Page("app_pages/storage.py", title=tr("storage", language), icon=":material/warehouse:", help="Prototype storage directory; availability is not verified."),
+                st.Page("app_pages/machinery.py", title=tr("machinery", language), icon=":material/handyman:", help="Illustrative machinery listings and request previews."),
+            ],
+            "Farm management": [
+                st.Page("app_pages/finance.py", title=tr("finance", language), icon=":material/payments:", help="Session-only farm ledger and calculations."),
+                st.Page("app_pages/schemes.py", title=tr("schemes", language), icon=":material/account_balance:", help="Scheme placeholders; eligibility is not verified."),
+                st.Page("app_pages/settings.py", title=tr("settings", language), icon=":material/settings:", help="Farm profile context and preferences."),
+            ],
+        },
+        position="sidebar",
+    )
+    st.session_state["krashak_language_code"] = render_topbar(page.title)
+
+    with st.sidebar:
+        st.subheader("Market status", icon=":material/cloud_sync:")
+        status = market_snapshot["availability_status"]
+        color = {
+            "API_CONNECTED_DATA_AVAILABLE": "green",
+            "API_CONNECTED_NO_MATCHING_DATA": "orange",
+            "API_UNREACHABLE": "red",
+            "API_ERROR": "red",
+            "STORED_DATA_STALE": "orange",
+        }.get(status, "gray")
+        st.badge(status.replace("API_CONNECTED_", "").replace("_", " ").title(), color=color)
+        st.caption(f"Freshness: {market_snapshot['freshness']}")
+        if market_snapshot.get("error"):
+            st.warning(market_snapshot["error"], title="Market data issue")
+        elif market_snapshot.get("records"):
+            st.caption(f"{len(market_snapshot['records']):,} validated observations stored")
+        else:
+            st.caption("No validated mandi observations are stored yet.")
+        st.caption("Weather service is not connected.")
+    page.run()
+
 
 if __name__ == "__main__":
     main()

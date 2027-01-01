@@ -8,9 +8,11 @@ The crop catalog, yields, costs, storage facilities, machinery listings and fina
 
 ## Features
 
-- Farm profile and transparent rule-based crop-fit ranking (soil, season, water assumption).
-- Optional user-entered district soil profiles (soil type, pH and moisture) and local weather-scenario inputs, with water availability adjusted by entered forecast rain; no district soil database or live weather feed is supplied.
-- Rule-based NPK planning quantities, a Kharif/Rabi/Zaid calendar, and seed/fertilizer/pesticide cost breakdowns using synthetic catalog assumptions that are prominently marked unverified.
+- Madhya Pradesh Farm Plan catalogs for 55 districts and 11 agro-climatic zones, with partial and pending mappings explicitly labeled; the crop list includes Soybean, Wheat, Gram, Garlic, Cotton, and Red Chilli.
+- Separate soil-group and soil-texture inputs, optional measured soil fields, irrigation type, seasonal irrigation-water estimate, and clearly user-entered weather scenarios.
+- Explainable weighted crop-fit rules with hard season mismatch handling and transparent missing-data output; a score is withheld until required crop and location inputs are verified.
+- Nutrient planning and crop calendar views that display verification status; crop rates and dates without current sources stay pending, while historical Cotton/Red Chilli context is marked outdated.
+- Multiple farm profiles are saved persistently in the local SQLite database at `data/farm_profiles.sqlite3` and reloadable across app sessions. No authentication or cloud sync is configured.
 - Gross-margin simulator with visible assumptions and editable price/yield scenario.
 - Farm area entry in hectares, acres, Bigha or Biswa; Bigha/Biswa require a verified district- and village-specific conversion and source.
 - Standard crop yield assumptions in metric tonnes per hectare, with kilogram, quintal and metric-tonne display options and ₹/quintal pricing.
@@ -109,7 +111,7 @@ Files under `data/sample/` were authored solely to make the demonstration intera
 
 Crop catalog yields use metric tonnes per hectare; crop scenario prices and normalized mandi observations use Indian rupees per quintal. Provider prices reported per metric tonne are divided by 10 before use. Weight conversion uses 100 kilograms per quintal and 1,000 kilograms per metric tonne. Hectares and acres use a fixed standard conversion. Bigha and Biswa sizes are not assumed: users must provide and confirm a source-backed hectares-per-unit factor for the entered district and village before those values are converted.
 
-Fertilizer-rate conversions use kg/hectare as the calculation basis, with the standard acre/hectare relationship. Irrigation volume uses 1 mm over 1 hectare = 10 cubic metres; this computes volume only and is not an agronomic recommendation. Numeric values remain numeric in calculation and source data; Indian grouping and DD/MM/YYYY are display formats. The district configuration form is session-only and unverified, and the Hindi glossary does not translate the full interface.
+Fertilizer-rate conversions use kg/hectare as the calculation basis, with the standard acre/hectare relationship. Irrigation volume uses 1 mm over 1 hectare = 10 cubic metres; this computes volume only and is not an agronomic recommendation. Numeric values remain numeric in calculation and source data; Indian grouping and DD/MM/YYYY are display formats. The district configuration remains unverified, and the Hindi glossary does not translate the full interface.
 
 Crop suitability uses explicit catalog soil, season, pH, moisture, water and optional user-entered weather ranges; the scores are transparent demo fit checks, not a predictive model. District soil profiles are supplied by the user, saved for the current session, and displayed as unverified. No official MP soil dataset, seasonal calendar, live weather feed, verified NPK prescription, or local seed/fertilizer/pesticide price source is included. `data/sample/agronomy_profiles.csv` is synthetic starter content; its rates and prices must be checked against a Soil Health Card, approved labels, local agronomists and current supplier quotes before any real-world use. Input-cost components are shown within the crop catalog's existing all-in cost, not added a second time.
 
@@ -118,7 +120,22 @@ Crop suitability uses explicit catalog soil, season, pH, moisture, water and opt
 ```text
 app.py
 krishimitra/modules/   # independently testable domain logic and market services
+krishimitra/ui/         # shared top bar, page headers, context, and translations
+app_pages/              # Streamlit navigation pages
 data/market/            # provider scope, verified MSP references, ignored runtime cache
 data/sample/            # synthetic, clearly identified demo CSVs
 tests/                  # focused pytest suites
 ```
+
+## Application interface
+
+The app uses a Streamlit sidebar navigation shell grouped into Farm Intelligence,
+Market Intelligence, Selling Decisions, Resources, and Farm Management. A shared
+top bar shows the current page, saved district context, active theme, and
+English/Hindi selector. Light and dark appearances are configured in
+`.streamlit/config.toml`; Streamlit Settings persists the browser appearance
+choice.
+
+The Overview page is action-first and shows only available market or session
+state. The module pages preserve their existing backend logic while labeling
+observations, sample content, placeholders, and unverified sources clearly.
