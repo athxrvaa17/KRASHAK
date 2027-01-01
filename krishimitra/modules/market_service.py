@@ -617,6 +617,193 @@ def _refresh_market_prices_unlocked(
         )
         today = current_time.astimezone(ZoneInfo("Asia/Kolkata")).date()
         window_start = today - timedelta(days=29)
+        district_history_lookback_days = int(
+            config.get("district_history_lookback_days", 0)
+        )
+        market_history_lookback_days = int(
+            config.get("market_history_lookback_days", 0)
+        )
+        district_history_checks: list[dict[str, Any]] = []
+        for district in config["districts"]:
+            district_has_records = any(
+                row["district"] == district for row in [*latest_records, *existing]
+            )
+            if district_has_records:
+                continue
+
+            found_district_history = False
+            for days_ago in range(1, district_history_lookback_days + 1):
+                historical_date = (today - timedelta(days=days_ago)).isoformat()
+                for api_district in DISTRICT_QUERY_NAMES.get(district, (district,)):
+                    response = active_client.fetch_mandi_prices(
+                        state=config["state"],
+                        district=api_district,
+                        date=historical_date,
+                        limit=1000,
+                    )
+                    if not isinstance(response.get("data"), list):
+                        raise DharunAPIError(
+                            "Dharun historical district response has invalid data."
+                        )
+                    rows = response["data"]
+                    historical_metas.append(
+                        {
+                            "district_query": api_district,
+                            "date": historical_date,
+                            **response.get("meta", {}),
+                        }
+                    )
+                    if not rows:
+                        continue
+                    checked, _ = normalize_market_records(
+                        rows,
+                        source=MARKET_SOURCE,
+                        fetched_at=fetched_at,
+                        allowed_districts=config["districts"],
+                        allowed_commodities=[
+                            item["name"] for item in config["commodities"]
+                        ],
+                        default_price_unit="INR/quintal",
+                        expected_state=config["state"],
+                        source_metadata=latest_provider_metadata,
+                    )
+                    if not any(row["district"] == district for row in checked):
+                        continue
+                    historical_raw_records.extend(rows)
+                    district_history_checks.append(
+                        {
+                            "district": district,
+                            "status": "Historical records found",
+                            "date": historical_date,
+                            "record_count": sum(
+                                row["district"] == district for row in checked
+                            ),
+                            "provider_district_query": api_district,
+                        }
+                    )
+                    found_district_history = True
+                    break
+                if found_district_history:
+                    break
+            if not found_district_history:
+                district_history_checks.append(
+                    {
+                        "district": district,
+                        "status": "No records in lookback window",
+                        "date": None,
+                        "record_count": 0,
+                        "provider_district_query": None,
+                    }
+                )
+
+        market_history_checks: list[dict[str, Any]] = []
+        if market_history_lookback_days:
+            previously_observed_records, _ = normalize_market_records(
+                historical_raw_records,
+                source=MARKET_SOURCE,
+                fetched_at=fetched_at,
+                allowed_districts=config["districts"],
+                allowed_commodities=[
+                    item["name"] for item in config["commodities"]
+                ],
+                default_price_unit="INR/quintal",
+                expected_state=config["state"],
+                source_metadata=latest_provider_metadata,
+            )
+            for district, market_names in market_config.items():
+                api_district_names = DISTRICT_QUERY_NAMES.get(district, (district,))
+                observed_records = [
+                    *latest_records,
+                    *existing,
+                    *previously_observed_records,
+                ]
+                for market_name in market_names:
+                    market_key = market_name.casefold()
+                    market_has_records = any(
+                        row["district"] == district
+                        and market_key in row["market"].casefold()
+                        for row in observed_records
+                    )
+                    if market_has_records:
+                        continue
+
+                    found_market_history = False
+                    for days_ago in range(1, market_history_lookback_days + 1):
+                        historical_date = (today - timedelta(days=days_ago)).isoformat()
+                        for api_district in api_district_names:
+                            response = active_client.fetch_mandi_prices(
+                                state=config["state"],
+                                district=api_district,
+                                market=market_name,
+                                date=historical_date,
+                                limit=1000,
+                            )
+                            if not isinstance(response.get("data"), list):
+                                raise DharunAPIError(
+                                    "Dharun historical market response has invalid data."
+                                )
+                            rows = response["data"]
+                            historical_metas.append(
+                                {
+                                    "district_query": api_district,
+                                    "market_query": market_name,
+                                    "date": historical_date,
+                                    **response.get("meta", {}),
+                                }
+                            )
+                            if not rows:
+                                continue
+                            checked, _ = normalize_market_records(
+                                rows,
+                                source=MARKET_SOURCE,
+                                fetched_at=fetched_at,
+                                allowed_districts=config["districts"],
+                                allowed_commodities=[
+                                    item["name"] for item in config["commodities"]
+                                ],
+                                default_price_unit="INR/quintal",
+                                expected_state=config["state"],
+                                source_metadata=latest_provider_metadata,
+                            )
+                            market_records = [
+                                row
+                                for row in checked
+                                if row["district"] == district
+                                and market_key in row["market"].casefold()
+                            ]
+                            if not market_records:
+                                continue
+                            historical_raw_records.extend(rows)
+                            previously_observed_records.extend(market_records)
+                            market_history_checks.append(
+                                {
+                                    "district": district,
+                                    "market_query": market_name,
+                                    "status": "Historical records found",
+                                    "date": historical_date,
+                                    "record_count": len(market_records),
+                                    "markets_returned": sorted(
+                                        {row["market"] for row in market_records},
+                                        key=str.casefold,
+                                    ),
+                                }
+                            )
+                            found_market_history = True
+                            break
+                        if found_market_history:
+                            break
+                    if not found_market_history:
+                        market_history_checks.append(
+                            {
+                                "district": district,
+                                "market_query": market_name,
+                                "status": "No records in lookback window",
+                                "date": None,
+                                "record_count": 0,
+                                "markets_returned": [],
+                            }
+                        )
+
         api_names_by_crop = {
             market_crop_name(name): name
             for name in available_names
@@ -672,6 +859,8 @@ def _refresh_market_prices_unlocked(
             "historical_responses": historical_metas,
             "historical_lookup_window_days": 30,
             "historical_lookup_enabled": config.get("historical_lookup_enabled", True),
+            "district_history_lookback_days": district_history_lookback_days,
+            "market_history_lookback_days": market_history_lookback_days,
         }
         records, stats = normalize_market_records(
             raw_records,
@@ -727,11 +916,42 @@ def _refresh_market_prices_unlocked(
             "requested_district_count": len(config["districts"]),
             "district_queries": district_queries,
             "market_queries": market_queries,
+            "district_history_checks": district_history_checks,
+            "market_history_checks": market_history_checks,
             "received_record_count": stats["received_count"],
             "valid_record_count": stats["valid_count"],
             "rejected_record_count": stats["invalid_count"],
             "duplicate_record_count": stats["duplicate_count"],
             "stored_record_count": len(merged),
+            "district_coverage": [
+                {
+                    "district": district,
+                    "valid_latest_records": sum(
+                        row["district"] == district for row in latest_records
+                    ),
+                    "markets_with_prices": len(
+                        {
+                            row["market"]
+                            for row in latest_records
+                            if row["district"] == district
+                        }
+                    ),
+                    "latest_observation_date": max(
+                        (
+                            row["arrival_date"]
+                            for row in latest_records
+                            if row["district"] == district
+                        ),
+                        default=None,
+                    ),
+                    "status": (
+                        "Available"
+                        if any(row["district"] == district for row in latest_records)
+                        else "No valid records in latest response"
+                    ),
+                }
+                for district in config["districts"]
+            ],
             "no_data_reason": no_data_reason,
             "configured_crop_checks": crop_checks,
         }

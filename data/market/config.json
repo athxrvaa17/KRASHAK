@@ -1,13 +1,19 @@
 {
     "state":  "Madhya Pradesh",
     "districts":  [
-                      "Indore",
-                      "Ujjain",
+                      "Bhopal",
                       "Dewas",
+                      "Indore",
+                      "Khandwa",
                       "Khargone",
-                      "Khandwa"
+                      "Ujjain"
                   ],
     "markets":  {
+                    "Bhopal":  [
+                                    "Berasia",
+                                    "Bhopal",
+                                    "Bhopal(F&V)"
+                                ],
                     "Khargone":  [
                                       "Bhikangaon",
                                       "Bedia",
@@ -656,6 +662,8 @@
                                         ]
                         }
                     ],
-    "scope_note":  "Configured MP districts and Dharun commodity labels. A provider listing does not guarantee that every market reports a price each day.",
-    "historical_lookup_enabled":  false
+    "scope_note":  "Configured Madhya Pradesh districts: Bhopal, Dewas, Indore, Khandwa, Khargone, and Ujjain. A provider listing does not guarantee that every district, market, or crop reports a valid price each day.",
+    "historical_lookup_enabled":  false,
+    "district_history_lookback_days":  29,
+    "market_history_lookback_days":  29
 }
